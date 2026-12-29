@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>DesktopProjection InputLab</title>
+    <style>
+        :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+        body { margin: 24px; max-width: 1100px; }
+        h1 { margin-bottom: 8px; }
+        button, textarea, select, input { font: inherit; padding: 8px; }
+        button { margin: 4px 8px 4px 0; }
+        :focus-visible { outline: 3px solid #3688ff; outline-offset: 3px; }
+        .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+        #drag-pad { height: 200px; border: 2px solid #3688ff; touch-action: none; padding: 12px; background-image: linear-gradient(#8883 1px, transparent 1px), linear-gradient(90deg, #8883 1px, transparent 1px); background-size: 25px 25px; }
+        #scroll-box { height: 160px; overflow: auto; border: 2px solid #888; }
+        .scroll-content { width: 1500px; height: 800px; padding: 12px; background: repeating-linear-gradient(0deg, #8882 0 24px, transparent 24px 48px); }
+        textarea { width: 100%; box-sizing: border-box; min-height: 100px; }
+        pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+        #recent { max-height: 320px; overflow: auto; }
+        #report { min-height: 180px; }
+        fieldset { margin: 16px 0; border: 1px solid #888; }
+        .trial-fields { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+        .trial-fields label { display: grid; gap: 4px; }
+        #trial-error { color: #d33; font-weight: bold; }
+        #trial-status { max-height: 260px; overflow: auto; }
+        .declarations label { display: block; margin: 8px 0; }
+    </style>
+    <script src="input-state.js" defer></script>
+    <script src="qualification-state.js" defer></script>
+    <script src="input-lab.js" defer></script>
+</head>
+<body>
+    <h1>DesktopProjection InputLab</h1>
+    <p>Offline input observation, not a host capability certification. Use test text only.
+       No text, key values, clipboard data, URLs, or network requests are included in reports.</p>
+    <fieldset>
+        <legend>E02A - repeatable input trials</legend>
+        <p>Prefer a Focused, Ordinary owned window. RDP Win+D residency is a separate,
+           non-blocking compatibility investigation. Context below is operator-declared,
+           not detected by this page.</p>
+        <div class="trial-fields">
+            <label for="trial-case">Case <select id="trial-case"></select></label>
+            <label for="trial-expected">Expected actions (quick diagnostic default: 10)
+                <input id="trial-expected" type="number" min="1" max="10000" value="10">
+            </label>
+        </div>
+        <div id="trial-context" class="trial-fields"></div>
+        <p id="trial-instructions"></p>
+        <p>Keyboard sample: unmodified <strong>A</strong>. IME sample:
+           <code id="ime-sample"></code>. Each IME trial is one sequence, not the full
+           30-sequence qualification matrix.</p>
+        <button id="trial-start" type="button">Start trial (clear test field)</button>
+        <button id="trial-finish" type="button" disabled>Finish trial</button>
+        <button id="trial-cancel" type="button" disabled>Cancel trial</button>
+        <button id="trial-clear" type="button">Clear completed trial history</button>
+        <div class="declarations">
+            <label><input id="trial-manual" type="checkbox"> I performed the stated actions manually, not by script.</label>
+            <label><input id="trial-isolation" type="checkbox"> I observed no unintended action in desktop icons or another app.</label>
+        </div>
+        <p id="trial-error" role="alert"></p>
+        <p>A matching comparison is only a browser observation. Trusted events and
+           operator declarations do not automatically certify physical input or isolation.</p>
+        <p id="trial-announcement" role="status"></p>
+        <pre id="trial-status"></pre>
+    </fieldset>
+    <button id="click-target" data-lab-target="click-target" type="button">Count one activation</button>
+    <button id="reset" type="button">Reset observations / cancel active trial</button>
+    <button id="export" type="button">Create metadata report</button>
+    <div class="panels">
+        <section>
+            <h2>Pointer and wheel</h2>
+            <div id="drag-pad" data-lab-target="drag-pad" role="region" aria-label="Pointer drag area" tabindex="0">
+                Drag here, leave the region, then release. Grid spacing: 25 CSS pixels.
+                Watch active pointer IDs and cancellation. Touch scrolling is disabled only in this pad.
+            </div>
+            <p>Scroll vertically and horizontally in the region below.</p>
+            <div id="scroll-box" data-lab-target="scroll-box" role="region" aria-label="Two-axis scroll area" tabindex="0">
+                <div class="scroll-content">Top-left of the scroll content. Use vertical and horizontal wheel input.</div>
+            </div>
+        </section>
+        <section>
+            <h2>Keyboard and IME</h2>
+            <label for="text-input">Test text: exercise Tab, selection, modifiers, composition, commit, and cancel.</label>
+            <textarea id="text-input" data-lab-target="text-input" spellcheck="false" autocomplete="off"></textarea>
+            <p>The text stays in this field and is deliberately excluded from the metadata report.
+               Escape may close the legacy host; it is not an independent emergency control.</p>
+            <h2>Observed counts</h2>
+            <pre id="status"></pre>
+        </section>
+    </div>
+    <details>
+        <summary>Last 10 events (report keeps the last 200)</summary>
+        <pre id="recent"></pre>
+    </details>
+    <h2>Metadata report</h2>
+    <label for="report">Create a report, then copy it deliberately into an experiment record.</label>
+    <textarea id="report" readonly spellcheck="false"></textarea>
+</body>
+</html>

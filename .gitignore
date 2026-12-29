@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.log
+.env
+.env.local
+**/WebView2Data/
+**/*.WebView2/
+/artifacts/
