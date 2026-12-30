@@ -55,8 +55,8 @@ Start reloads it. A lock can retain the page for validated unlock. Exit from the
 ## Project onto the desktop
 
 The following opens controls for a single interactive Earth viewport across all
-displays. Omit `-Layout SpanDisplays` for one display. Use `-Monitor` with the
-parsed display ID (e.g. `-Monitor $info.displays[0].id`) and `-Region '24,24,900,600'`
+displays. For one display, omit `-Layout SpanDisplays`. You can then add `-Monitor`
+with a display ID (e.g. `-Monitor $info.displays[0].id`) and `-Region '24,24,900,600'`
 for x,y,width,height in physical pixels relative to the display's working area.
 The panel also offers **Fill working area** and **Auto**. Pointer-only mode is not implemented.
 
