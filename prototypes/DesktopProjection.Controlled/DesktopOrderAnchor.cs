@@ -39,6 +39,8 @@ internal sealed class DesktopOrderAnchor(IntPtr surface) : NativeWindow
 
     public DesktopOrderSnapshot Verify(IntPtr shell) => Verify(shell, remainingTransitions: 2);
 
+    internal void Demote() => Move(surface, new IntPtr(-2)); // HWND_NOTOPMOST
+
     private DesktopOrderSnapshot Verify(IntPtr shell, int remainingTransitions)
     {
         ValidateSurface();
@@ -68,7 +70,7 @@ internal sealed class DesktopOrderAnchor(IntPtr surface) : NativeWindow
             }
             else
             {
-                Move(surface, new IntPtr(-2));
+                Demote();
                 Move(surface, Handle);
             }
             order = ReadOrder();
@@ -118,7 +120,7 @@ internal sealed class DesktopOrderAnchor(IntPtr surface) : NativeWindow
             if (_started && NativeMethods.IsWindow(surface))
             {
                 ValidateSurface();
-                Move(surface, new IntPtr(-2));
+                Demote();
                 if (IsTopmost(surface))
                     throw new SurfaceException(new("DesktopAnchorDemotionFailed", "Desktop content remained topmost on release."));
             }

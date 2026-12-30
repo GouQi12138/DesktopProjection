@@ -19,11 +19,22 @@ foreach ($path in $projects) {
 }
 
 $catalog = Get-Item -LiteralPath (Join-Path $root 'ClaudeProjects\desktop-projection\DOCS-INDEX.md')
+function Get-SourceItems([string]$Directory) {
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.FullName -eq $build -or $item.Name -eq '.git') { continue }
+        $item
+        if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Get-SourceItems $item.FullName
+        }
+    }
+}
+
 $documents = @()
 $listed = @()
-foreach ($item in Get-ChildItem -LiteralPath $root -Recurse -Force) {
-    if ((Test-PathInDirectory $item.FullName $build) -or $item.FullName -match '\\\.git(\\|$)') { continue }
-    if ($RequireClean -and $item.Name -in @('bin', 'obj', 'publish', 'node_modules', '__pycache__', '.vs')) {
+foreach ($item in Get-SourceItems $root) {
+    if ($RequireClean -and ($item.Name -in @('bin', 'obj', 'publish', 'node_modules', '__pycache__', '.vs', '.pytest_cache', 'WebView2Data') -or
+        $item.Extension -in @('.WebView2', '.log', '.suo', '.user', '.pyc') -or
+        (Split-Path -Parent $item.FullName) -eq (Split-Path -Parent $build))) {
         throw "Unexpected generated output: $($item.FullName)"
     }
     if ($item.Extension -in @('.ps1', '.psm1')) {
@@ -36,6 +47,7 @@ foreach ($item in Get-ChildItem -LiteralPath $root -Recurse -Force) {
     $content = Get-Content -LiteralPath $item.FullName -Raw
     foreach ($link in [regex]::Matches($content, '\[[^\]]+\]\(([^)]+)\)')) {
         $target = $link.Groups[1].Value
+        if ($target.Contains('\')) { throw "Use forward slashes in Markdown links in $($item.Name): $target" }
         if ($target -match '^(#|[a-zA-Z][a-zA-Z0-9+.-]*:)') { continue }
         $path = [IO.Path]::GetFullPath((Join-Path $item.DirectoryName ($target -split '[?#]')[0]))
         if (-not (Test-PathInDirectory $path $root) -or -not (Test-Path -LiteralPath $path)) {

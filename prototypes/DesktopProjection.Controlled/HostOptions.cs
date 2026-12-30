@@ -25,7 +25,7 @@ internal sealed record Hotkey(uint Modifiers, uint Key, string Label)
             modifiers |= bit;
         }
         if ((modifiers & 3) != 3)
-            throw new ConfigurationException(new("InvalidHotkey", "The pause hotkey must include Ctrl and Alt."));
+            throw new ConfigurationException(new("InvalidHotkey", "The stop hotkey must include Ctrl and Alt."));
         var key = char.ToUpperInvariant(parts[^1][0]);
         return new(modifiers | 0x4000, key, $"Ctrl+Alt+{((modifiers & 4) != 0 ? "Shift+" : "")}{key}");
     }
@@ -126,6 +126,9 @@ internal sealed record HostOptions(
 
 internal sealed record ContentSource(Uri Uri, string Kind)
 {
+    public string DisplayName => Uri.IsFile ? Path.GetFileName(Uri.LocalPath) :
+        Uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+
     public static ContentSource Create(string? value)
     {
         var uri = value is null

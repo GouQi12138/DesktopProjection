@@ -22,7 +22,7 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
     private Compositor? _compositor;
     private ContainerVisual? _visual;
     private DesktopWindowTarget? _target;
-    private bool _disposing, _resourcesReleased, _deferredDispose, _acceptInput, _trackingMouse, _releasingCapture,
+    private bool _disposing, _resourcesReleased, _deferredDispose, _acceptInput, _trackingMouse,
         _layerVerificationQueued;
     private Failure? _fault;
     private uint _buttons;
@@ -142,12 +142,8 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
             controller.RootVisualTarget = _visual;
             controller.IsVisible = true;
             controller.GotFocus += (_, _) => { if (!_disposing) WebHasFocus = true; };
-            controller.LostFocus += (_, _) =>
-            {
-                if (_disposing) return;
-                WebHasFocus = false;
-                if (_buttons != 0) CancelGesture("PerDisplayFocusLost");
-            };
+            // Keyboard focus can change asynchronously while our window still owns the mouse.
+            controller.LostFocus += (_, _) => WebHasFocus = false;
             controller.CursorChanged += (_, _) =>
             {
                 try
@@ -181,44 +177,26 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
 
     private void ConfigureContent(CoreWebView2 web)
     {
-        var settings = web.Settings;
-        settings.IsWebMessageEnabled = false;
-        settings.AreHostObjectsAllowed = false;
-        settings.AreDevToolsEnabled = false;
-        settings.AreDefaultScriptDialogsEnabled = false;
-        settings.IsStatusBarEnabled = false;
-        settings.IsPasswordAutosaveEnabled = false;
-        settings.IsGeneralAutofillEnabled = false;
+        ProjectionSurface.ConfigureContentPolicy(web, notice => { if (!_disposing) ContentNotice?.Invoke(notice); }, ReportFailure);
         // Browser-native menus would be positioned from the off-display Bounds origin and stay invisible.
-        settings.AreDefaultContextMenusEnabled = false;
+        web.Settings.AreDefaultContextMenusEnabled = false;
+        web.Settings.AreBrowserAcceleratorKeysEnabled = false;
+        ulong? loaded = null, blocked = null;
         web.NavigationStarting += (_, args) =>
         {
             if (_content.AllowsNavigation(args.Uri)) return;
+            blocked = args.NavigationId;
             args.Cancel = true;
             ReportFailure(new("NavigationBlocked", "Navigation outside the selected local folder or HTTPS origin was blocked."));
         };
+        web.ContentLoading += (_, args) => loaded = args.NavigationId;
         web.NavigationCompleted += (_, args) =>
         {
+            if (_disposing || args.NavigationId == blocked) return;
             if (args.IsSuccess) _navigation.TrySetResult();
+            else if (_navigation.Task.IsCompletedSuccessfully && args.NavigationId != loaded)
+                ContentNotice?.Invoke(new("NavigationInterrupted", "The current page stayed open.", (int)args.WebErrorStatus));
             else ReportFailure(new("NavigationFailed", "Content navigation failed.", (int)args.WebErrorStatus));
-        };
-        web.ProcessFailed += (_, args) =>
-            ReportFailure(new("RendererProcessFailed", "The WebView2 process reported a failure.", (int)args.ProcessFailedKind));
-        web.NewWindowRequested += (_, args) =>
-        {
-            args.Handled = true;
-            // A blocked pop-up is reported but does not stop the shared scene.
-            if (!_disposing) ContentNotice?.Invoke(new("PopupBlocked", "A browser pop-up was blocked; the scene continues."));
-        };
-        web.PermissionRequested += (_, args) =>
-        {
-            args.State = CoreWebView2PermissionState.Deny;
-            ReportFailure(new("PermissionDenied", "Content permission requests are denied in this experiment."));
-        };
-        web.DownloadStarting += (_, args) =>
-        {
-            args.Cancel = true;
-            ReportFailure(new("DownloadBlocked", "Downloads are disabled in the controlled prototype."));
         };
     }
     private void ObserveLateInitialization() =>
@@ -247,11 +225,6 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
         if (RendererInputWindow.FindOnDisplay(RendererInputWindow.ReadVisible(id), controller.Bounds.Size, projection) is not null)
             throw new SurfaceException(new("PerDisplayRuntimeWindowOnDisplay", "The renderer's input window covers a display or the scene; desktop input would be intercepted."));
     }
-
-    // SendMouseInput uses WebView-client coordinates, so the off-display Bounds origin needs no input offset.
-    internal void SendTestMove(Point client) =>
-        (_controller ?? throw new InvalidOperationException("The renderer is not initialized."))
-            .SendMouseInput(CoreWebView2MouseEventKind.Move, CoreWebView2MouseEventVirtualKeys.None, 0, client);
 
     public void ShowSurface()
     {
@@ -319,9 +292,7 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
         _buttons = 0;
         _trackingMouse = false;
         if (!OwnsCapture) return;
-        _releasingCapture = true;
-        try { if (!ReleaseCapture()) RecordCleanupFailure(new Win32Exception(Marshal.GetLastWin32Error())); }
-        finally { _releasingCapture = false; }
+        if (!ReleaseCapture()) RecordCleanupFailure(new Win32Exception(Marshal.GetLastWin32Error()));
     }
 
     private void SetPresentation(PresentationState state, string reason)
@@ -331,11 +302,16 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
         PresentationChanged?.Invoke(Presentation);
     }
 
-    private void CancelGesture(string reason)
+    internal void CancelGesture()
     {
-        if (_disposing || !_acceptInput || _buttons == 0) return;
-        // No synthetic button-up conceals an unqualified cancellation path.
-        ReportFailure(new(reason, "Focus or capture ended a pressed gesture. The scene stopped; native cancellation remains unqualified."));
+        if (_buttons == 0) return;
+        _buttons = 0;
+        _trackingMouse = false;
+        // Leave ends WebView2 pointer capture without synthesizing a click on the pressed target.
+        _controller?.SendMouseInput(CoreWebView2MouseEventKind.Leave, 0, 0, Point.Empty);
+        if (OwnsCapture && !ReleaseCapture())
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "ReleaseCapture failed.");
+        ContentNotice?.Invoke(new("PerDisplayCaptureCancelled", "The mouse gesture was cancelled. The page remains open."));
     }
 
     private void ReportFailure(Failure failure)
@@ -398,8 +374,8 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
         {
             try
             {
-                if (message.Msg == 0x001F || message.Msg == 0x0215 && !_releasingCapture && message.LParam != Handle)
-                    CancelGesture("PerDisplayCaptureCancelled");
+                if (message.Msg == 0x001F || message.Msg == 0x0215 && message.LParam != Handle)
+                    CancelGesture();
                 else if (message.Msg == 0x0020 && (message.LParam.ToInt64() & 0xffff) == 1)
                 {
                     SetCursor(_controller.Cursor);
@@ -435,10 +411,10 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
         if (input.Kind == CoreWebView2MouseEventKind.Leave)
         {
             _trackingMouse = false;
-            controller.SendMouseInput(input.Kind, CoreWebView2MouseEventVirtualKeys.None, 0, Point.Empty);
+            if (_buttons == 0) controller.SendMouseInput(input.Kind, 0, 0, Point.Empty);
             return;
         }
-        if (!_layout.ContainsForeground(input.Point) && !OwnsCapture) return;
+        if (!input.CanRoute(_layout, _buttons != 0 && OwnsCapture ? _buttons : 0)) return;
         if (input.IsDown)
         {
             if (!ClientRectangle.Contains(input.Point) || !OwnsForeground() || !_layout.ContainsForeground(input.Point))
@@ -450,7 +426,6 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
             Capture = true;
             if (!OwnsCapture)
                 throw new SurfaceException(new("PerDisplayCaptureUnavailable", "The scene window did not acquire native capture."));
-            _buttons |= input.Button;
         }
         if (!_trackingMouse && input.Kind == CoreWebView2MouseEventKind.Move && ClientRectangle.Contains(input.Point))
         {
@@ -458,19 +433,31 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
             if (!TrackMouseEvent(ref tracking)) throw new Win32Exception(Marshal.GetLastWin32Error(), "TrackMouseEvent failed.");
             _trackingMouse = true;
         }
-        if (input.IsUp) _buttons &= ~input.Button;
-        controller.SendMouseInput(input.Kind, input.Keys, input.Data, input.Point);
-        if (!input.IsUp || _buttons != 0 || !OwnsCapture) return;
-        _releasingCapture = true;
-        try
+        ForwardMouse(input);
+        if (input.IsUp && _buttons == 0 && OwnsCapture && !ReleaseCapture())
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "ReleaseCapture failed.");
+    }
+
+    internal void ForwardMouse(MousePacket input)
+    {
+        if (_controller is not { } controller || _disposing) return;
+        if (input.IsDown) _buttons |= input.Button;
+        if (input.IsUp)
         {
-            if (!ReleaseCapture()) throw new Win32Exception(Marshal.GetLastWin32Error(), "ReleaseCapture failed.");
+            if ((_buttons & input.Button) == 0) return;
+            _buttons &= ~input.Button;
         }
-        finally { _releasingCapture = false; }
+        // WebView-client coordinates are independent of the controller's off-display origin.
+        controller.SendMouseInput(input.Kind, input.Keys, input.Data, input.Point);
     }
 
     internal readonly record struct MousePacket(CoreWebView2MouseEventKind Kind,
-        CoreWebView2MouseEventVirtualKeys Keys, uint Data, Point Point, uint Button, bool IsDown, bool IsUp);
+        CoreWebView2MouseEventVirtualKeys Keys, uint Data, Point Point, uint Button, bool IsDown, bool IsUp)
+    {
+        public bool CanRoute(PerDisplayLayout layout, uint capturedButtons) =>
+            layout.ContainsForeground(Point) || capturedButtons != 0 &&
+            (Kind == CoreWebView2MouseEventKind.Move || IsUp && (capturedButtons & Button) != 0);
+    }
 
     internal static MousePacket? DecodeMouse(int message, IntPtr wParam, IntPtr lParam, Func<Point, Point> screenToClient)
     {
@@ -516,7 +503,9 @@ internal sealed class PerDisplaySurface : Form, IProjectionSurface
             if (!_disposing)
             {
                 _disposing = true;
-                HideSurface();
+                try { HideSurface(); }
+                catch (Exception exception) when (exception is COMException or Win32Exception or InvalidOperationException)
+                { RecordCleanupFailure(exception); }
                 _navigation.TrySetCanceled();
             }
             if (!Initialization.IsCompleted)

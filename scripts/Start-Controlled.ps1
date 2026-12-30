@@ -1,4 +1,18 @@
 #requires -Version 7.0
+
+<#
+.SYNOPSIS
+Describe the built host or open its controls. A surface always requires explicit consent and Start.
+.PARAMETER Describe
+Print configuration and display JSON without registering a hotkey. Exit 3 reports a refusal in that JSON.
+.PARAMETER OpenControls
+Open the panel with the selected options; defaults to the offline InputLab preview.
+.PARAMETER Region
+x,y,width,height in physical pixels relative to the selected display's working area.
+.EXAMPLE
+$info = .\scripts\Start-Controlled.ps1 -Describe | ConvertFrom-Json
+$info.displays | Format-Table id, primary, dpi
+#>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [ValidateSet('Auto', 'PreviewWindow', 'DesktopOverlay', 'WorkerWExperimental')]
@@ -48,6 +62,7 @@ if ($PSCmdlet.ShouldProcess($project, $operation)) {
     Push-Location $root
     try {
         & dotnet run --project $project --configuration $Configuration --no-build --no-restore -- @arguments
+        if ($LASTEXITCODE -in 2, 3) { exit $LASTEXITCODE }
         if ($LASTEXITCODE -ne 0) {
             throw "Controlled host exited with code $LASTEXITCODE. Read its structured failure and ensure the selected configuration is built."
         }

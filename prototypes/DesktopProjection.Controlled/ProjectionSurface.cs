@@ -35,6 +35,7 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
     private IntPtr _taskbarPolicyWindow;
 
     public event Action<Failure>? Faulted;
+    public event Action<Failure>? ContentNotice;
     public event Action? CloseRequested;
     public event Action<PresentationSnapshot>? PresentationChanged;
     public PresentationSnapshot? Presentation { get; private set; }
@@ -42,6 +43,7 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
     internal CoreWebView2 WebView => _webView.CoreWebView2
         ?? throw new InvalidOperationException("The renderer is not initialized.");
     internal uint? BrowserProcessId { get; private set; }
+    internal bool ExternalDropAllowed => _webView.AllowExternalDrop;
     internal bool IsStateWatchdogRunning => _presentationArmed && _stateWatchdog?.Enabled == true;
     internal IntPtr DesktopAnchorHandle => _desktopAnchor?.Handle ?? IntPtr.Zero;
     internal IntPtr DesktopParentHandle => _desktopParent?.Parent ?? IntPtr.Zero;
@@ -185,24 +187,25 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
             cancellationToken.ThrowIfCancellationRequested();
             RuntimeVersion = environment.BrowserVersionString;
             BrowserProcessId = WebView.BrowserProcessId;
-            var settings = WebView.Settings;
-            settings.IsWebMessageEnabled = false;
-            settings.AreHostObjectsAllowed = false;
-            settings.AreDevToolsEnabled = false;
-            settings.AreDefaultScriptDialogsEnabled = false;
-            settings.IsStatusBarEnabled = false;
-            settings.IsPasswordAutosaveEnabled = false;
-            settings.IsGeneralAutofillEnabled = false;
+            _webView.AllowExternalDrop = false;
+            ConfigureContentPolicy(WebView, notice => { if (!_disposing) ContentNotice?.Invoke(notice); }, ReportFailure);
 
+            ulong? loaded = null, blocked = null;
             WebView.NavigationStarting += (_, args) =>
             {
                 if (_source.AllowsNavigation(args.Uri)) return;
+                blocked = args.NavigationId;
                 args.Cancel = true;
                 ReportFailure(new("NavigationBlocked", "Navigation outside the selected local folder or HTTPS origin was blocked."));
             };
+            WebView.ContentLoading += (_, args) => loaded = args.NavigationId;
             WebView.NavigationCompleted += (_, args) =>
             {
-                if (!args.IsSuccess)
+                if (_disposing || args.NavigationId == blocked) return;
+                // A download can interrupt navigation without replacing the current page.
+                if (!args.IsSuccess && !_initializing && args.NavigationId != loaded)
+                    ContentNotice?.Invoke(new("NavigationInterrupted", "The current page stayed open.", (int)args.WebErrorStatus));
+                else if (!args.IsSuccess)
                 {
                     var failure = new Failure("NavigationFailed", "Content navigation failed.", (int)args.WebErrorStatus);
                     _navigation.TrySetException(new SurfaceException(failure));
@@ -210,23 +213,6 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
                 }
                 else
                     _navigation.TrySetResult();
-            };
-            WebView.ProcessFailed += (_, args) =>
-                ReportFailure(new("RendererProcessFailed", "The WebView2 process reported a failure.", (int)args.ProcessFailedKind));
-            WebView.NewWindowRequested += (_, args) =>
-            {
-                args.Handled = true;
-                ReportFailure(new("PopupBlocked", "New browser windows are disabled in the controlled prototype."));
-            };
-            WebView.PermissionRequested += (_, args) =>
-            {
-                args.State = CoreWebView2PermissionState.Deny;
-                ReportFailure(new("PermissionDenied", "Content permission requests are denied in this experiment."));
-            };
-            WebView.DownloadStarting += (_, args) =>
-            {
-                args.Cancel = true;
-                ReportFailure(new("DownloadBlocked", "Downloads are disabled in the controlled prototype."));
             };
             WebView.Navigate(_source.Uri.AbsoluteUri);
             await _navigation.Task.WaitAsync(cancellationToken);
@@ -260,6 +246,43 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
         {
             throw new SurfaceException(new("WindowCreationFailed", "The owned rendering window could not be created.", exception.NativeErrorCode));
         }
+    }
+
+    internal static void ReportProcessFailure(CoreWebView2ProcessFailedKind kind, Action<Failure> notice, Action<Failure> fail)
+    {
+        if (kind is CoreWebView2ProcessFailedKind.GpuProcessExited or CoreWebView2ProcessFailedKind.UtilityProcessExited
+            or CoreWebView2ProcessFailedKind.SandboxHelperProcessExited)
+            notice(new("BrowserHelperExited", "A browser helper stopped. The projection remains open.", (int)kind));
+        else
+            fail(new("RendererProcessFailed", "The WebView2 process reported a failure.", (int)kind));
+    }
+
+    internal static void ConfigureContentPolicy(CoreWebView2 web, Action<Failure> notice, Action<Failure> fail)
+    {
+        var settings = web.Settings;
+        settings.IsWebMessageEnabled = false;
+        settings.AreHostObjectsAllowed = false;
+        settings.AreDevToolsEnabled = false;
+        settings.AreDefaultScriptDialogsEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        web.ProcessFailed += (_, args) => ReportProcessFailure(args.ProcessFailedKind, notice, fail);
+        web.NewWindowRequested += (_, args) =>
+        {
+            args.Handled = true;
+            notice(new("PopupBlocked", "The page cannot open new windows."));
+        };
+        web.PermissionRequested += (_, args) =>
+        {
+            args.State = CoreWebView2PermissionState.Deny;
+            notice(new("PermissionDenied", "The page's permission request was denied."));
+        };
+        web.DownloadStarting += (_, args) =>
+        {
+            args.Cancel = true;
+            notice(new("DownloadBlocked", "The page cannot download files."));
+        };
     }
 
     private void ReportFailure(Failure failure)
@@ -469,6 +492,8 @@ internal sealed class ProjectionSurface : Form, IProjectionSurface
                     Show();
                     // ShowWindow returns previous visibility, not success/failure.
                     NativeMethods.ShowWindow(Handle, 4);
+                    // Windows can restore a minimized surface into the topmost band.
+                    if (state == PresentationState.Minimized) _desktopAnchor?.Demote();
                 }
                 if (anchored)
                 {

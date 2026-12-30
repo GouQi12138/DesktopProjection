@@ -180,7 +180,7 @@ internal sealed class ProjectionSession(Func<ProjectionPlan, IProjectionSurface>
         var plan = decision.Plan;
         if (plan.Backend != saved.Plan.Backend || plan.Bounds != saved.Plan.Bounds ||
             plan.DisplayId != saved.Plan.DisplayId || plan.IconLayer != saved.Plan.IconLayer ||
-            !(plan.ForegroundDisplays ?? []).SequenceEqual(saved.Plan.ForegroundDisplays ?? [], StringComparer.Ordinal) ||
+            !(plan.ForegroundDisplays ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(saved.Plan.ForegroundDisplays ?? []) ||
             !plan.Displays.OrderBy(display => display.Id, StringComparer.Ordinal)
                 .SequenceEqual(saved.Plan.Displays.OrderBy(display => display.Id, StringComparer.Ordinal)))
         {
@@ -243,8 +243,8 @@ internal sealed class ProjectionSession(Func<ProjectionPlan, IProjectionSurface>
         _surface = null;
         cancellation?.Cancel();
         if (surface is null) return;
-        surface.HideSurface();
-        surface.Dispose();
+        try { surface.HideSurface(); }
+        finally { surface.Dispose(); }
     }
 
     private void Publish(ProjectionState state, string reason, Failure? failure = null,

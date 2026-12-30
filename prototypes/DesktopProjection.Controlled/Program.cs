@@ -21,7 +21,7 @@ internal static class Program
                     DesktopProjection Controlled (E01, x64)
                     Launch opens native controls only. A surface starts only after explicit consent and Start.
                     --backend Auto|PreviewWindow|DesktopOverlay|WorkerWExperimental
-                    --interaction Passive|Pointer|Focused
+                    --interaction Passive|Focused  Pointer is not implemented and is refused.
                     --window-policy Ordinary|DesktopCompanion|DesktopAnchoredExperimental
                         Default: Ordinary. Companion policies require Auto/DesktopOverlay; anchored mode uses persistent desktop-band ordering.
                     --monitor <current display device name>

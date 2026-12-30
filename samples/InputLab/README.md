@@ -16,8 +16,9 @@ Use the controlled host with **Focused + Ordinary** for the input baseline; Win+
 desktop residency is a separate, non-blocking compatibility investigation.
 Context selectors are **operator-declared**, not detected or verified by the page.
 
-1. Select a case, expected action count where applicable, session/backend/window
-   policy/input mode/device context. Unknown context can stay Unspecified.
+1. Choose a case and, where applicable, an action count. **Test context** offers
+   session, backend, window policy, layout, icon layer, interaction and device.
+   Unknowns can stay Unspecified. The lists open inline, including in PerDisplay.
 2. Press **Start trial**. This clears the test text and resets the scroll region,
    not completed trial history. Existing held pointers must be released first.
 3. Perform the specified actions. Entered text remains only in the local field.
@@ -27,23 +28,24 @@ Context selectors are **operator-declared**, not detected or verified by the pag
 
 | Case | Observations compared |
 |---|---|
-| Button activation count | Exactly the configured number of button actions; missing/duplicate actions remain visible |
-| Single-key count | Unmodified A key downs/ups, holds, repeat/modifier/unexpected-sample evidence; actual key values are not exported |
+| Button activations | Exactly the configured number of button actions; missing/duplicate actions remain visible |
+| A key presses | Unmodified A downs/ups must alternate; overlapping downs, repeats and modifiers are flagged without exporting key values |
 | Drag outside pad | Starts, moves, pad exits, release/cancel/capture loss, observed pointer types and outstanding contacts; not proof of cross-monitor routing |
 | Wheel directions | Both signs on both axes plus actual scroll-position changes; wheel events alone do not pass the comparison and are not counted as detents |
-| IME commit | Composition lifecycle and a local equality comparison with the fixed displayed CJK sample |
-| IME cancel | Composition ends without nonempty commit data and with an empty field; committing then deleting is reported separately |
+| IME commit | One or more composition segments and a local match with the fixed displayed CJK sample |
+| IME cancel | Exactly one composition ends without commit data and with an empty field; committing then deleting is reported separately |
 
 Quick count trials default to 10 actions. The full-count references are 1,000
 activations, 1,000 key sequences, and 50 drag sequences. A short matching diagnostic
-does not meet those counts. Each IME trial is one sequence, not the full 30-sequence
+does not meet those counts. One IME trial is not the full 30-sequence
 commit/cancel/keyboard-navigation matrix.
 
 Outcomes are `match`, `mismatch`, `incomplete`, `interrupted`, or `cancelled`.
 Window blur/page hiding interrupts a running trial rather than silently resuming it.
 Reset cancels the active trial but retains its record; clearing completed history
 is a separate explicit action. The latest 50 trials are retained, with an explicit
-discarded-trial count if older records are dropped.
+discarded-trial count if older records are dropped. The displayed report is a
+snapshot; starting a trial, clearing history or resetting clears that snapshot.
 
 The export adds `qualification` alongside the existing recorder/viewport fields.
 It includes expected/observed metadata, public sample IDs and match booleans,

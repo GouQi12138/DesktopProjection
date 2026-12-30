@@ -190,7 +190,9 @@ internal sealed class PerDisplayLayers(Form source, PerDisplayLayout layout, boo
         if (_disposed) return;
         _disposed = true;
         Changed = null;
-        Hide();
+        try { Hide(); }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        { RecordFailure(new("PerDisplayHideFailed", "The background window could not be hidden before cleanup.", exception.HResult)); }
         _signals?.Dispose();
         if (_signals is { ReleaseSucceeded: false })
             RecordFailure(new("PerDisplayObserverCleanupFailed", "The desktop order observer was not released."));

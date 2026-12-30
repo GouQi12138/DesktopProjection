@@ -26,27 +26,44 @@
     for (const trial of InputLabQualification.cases) {
         trialCase.add(new Option(trial.label, trial.id));
     }
+    trialCase.selectedIndex = 0;
     for (const [name, values] of Object.entries(InputLabQualification.contextValues)) {
         const label = document.createElement("label");
-        label.textContent = name;
+        label.textContent = name.replace(/[A-Z]/g, letter => " " + letter.toLowerCase());
         const select = document.createElement("select");
+        select.size = 2;
         select.id = "trial-context-" + name;
         label.htmlFor = select.id;
         for (const value of values) select.add(new Option(value, value));
+        select.selectedIndex = 0;
         label.append(select);
         document.getElementById("trial-context").append(label);
         contextFields[name] = select;
     }
     document.getElementById("ime-sample").textContent = InputLabQualification.samples.ime;
 
+    function trialSummary(trial) {
+        if (!trial) return "No trial started.";
+        const data = trial.observed;
+        const count = trial.caseId === "click-count" ? data.activations
+            : trial.caseId === "key-count" ? data.keyUps : data.pointerReleases + data.pointerCancellations;
+        const progress = trial.expectedActions ? ` · ${count}/${trial.expectedActions}` : "";
+        const issue = trial.issues?.length ? ` · ${trial.issues[0]}` : "";
+        return `Trial ${trial.trialId} · ${trial.caseId}${progress} · ${trial.comparison ?? trial.state}${issue}`;
+    }
+
     function showTrialState() {
         const selected = InputLabQualification.cases.find(item => item.id === trialCase.value);
         const snapshot = trials.snapshot();
         const current = snapshot.current ?? snapshot.trials.at(-1);
         trialStatus.textContent = current ? JSON.stringify(current, null, 2) : "No trial started.";
-        const announcement = current ? `Trial ${current.trialId}: ${current.caseId}, ${current.state}${current.comparison ? ", " + current.comparison : ""}. Native qualification remains pending.` : "No trial started.";
+        const announcement = trialSummary(current);
         const liveStatus = document.getElementById("trial-announcement");
-        if (liveStatus.textContent !== announcement) liveStatus.textContent = announcement;
+        if (liveStatus.textContent !== announcement) {
+            liveStatus.textContent = announcement;
+            if (current && current.state !== "running" && current.comparison !== "match") liveStatus.dataset.tone = "warn";
+            else delete liveStatus.dataset.tone;
+        }
         document.getElementById("trial-instructions").textContent = selected.instructions;
         const running = trials.isRunning();
         trialCase.disabled = running;
@@ -55,6 +72,7 @@
         trialStart.disabled = running;
         trialFinish.disabled = !running;
         trialCancel.disabled = !running;
+        trialManual.disabled = trialIsolation.disabled = !running;
         document.getElementById("trial-clear").disabled = running;
     }
 
@@ -134,7 +152,28 @@
         }
     });
 
-    trialCase.addEventListener("change", showTrialState);
+    function selectTarget() {
+        const target = trialCase.value === "click-count" ? document.getElementById("click-target")
+            : trialCase.value === "drag-release" ? pad : trialCase.value === "wheel-directions" ? scrollBox : textInput;
+        document.querySelector(".targets .current")?.classList.remove("current");
+        target.closest("section").classList.add("current");
+        document.getElementById("ime-hint").hidden = !trialCase.value.startsWith("ime-");
+        showTrialState();
+    }
+    trialCase.addEventListener("change", selectTarget);
+    // Transfer focus after Enter is released, so its keyup never counts as a test keystroke.
+    let enterArmed = false;
+    trialStart.addEventListener("keydown", event => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        if (!event.repeat) enterArmed = true;
+    });
+    trialStart.addEventListener("blur", () => { enterArmed = false; });
+    trialStart.addEventListener("keyup", event => {
+        if (event.key !== "Enter" || !enterArmed) return;
+        enterArmed = false;
+        trialStart.click();
+    });
     trialStart.addEventListener("click", () => trialAction(() => {
         if (recorder.snapshot().activePointerIds.length !== 0) {
             throw new RangeError("Release existing pointer contacts before starting a trial.");
@@ -143,6 +182,7 @@
         const context = Object.fromEntries(Object.entries(contextFields).map(([key, select]) => [key, select.value]));
         trials.start({ caseId: selected.id, expectedActions: selected.counted ? Number(expected.value) : null, context },
             now(), { left: 0, top: 0 });
+        report.value = "";
         textInput.value = "";
         scrollBox.scrollTo(0, 0);
         trialManual.checked = false;
@@ -156,7 +196,11 @@
         }, textInput.value);
     }));
     trialCancel.addEventListener("click", () => trialAction(() => trials.cancel(now())));
-    document.getElementById("trial-clear").addEventListener("click", () => trialAction(() => trials.clearHistory()));
+    document.getElementById("trial-clear").addEventListener("click", () => trialAction(() => {
+        trials.clearHistory();
+        report.value = "";
+        trialManual.checked = trialIsolation.checked = false;
+    }));
 
     document.getElementById("reset").addEventListener("click", () => {
         if (trials.isRunning()) trials.cancel(now());
@@ -170,6 +214,8 @@
         textInput.value = "";
         scrollBox.scrollTo(0, 0);
         report.value = "";
+        trialManual.checked = trialIsolation.checked = false;
+        trialError.textContent = "";
         render();
     });
 
@@ -185,5 +231,6 @@
         }, null, 2);
     });
 
+    selectTarget();
     render();
 })();

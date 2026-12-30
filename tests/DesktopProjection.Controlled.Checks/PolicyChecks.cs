@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Microsoft.Web.WebView2.Core;
 
 namespace DesktopProjection.Controlled.Checks;
 
@@ -265,10 +266,27 @@ internal static class PolicyChecks
                 foreach (var value in new[] { "Ctrl+P", "Win+Alt+P", "Ctrl+Alt+F12", "Ctrl+Ctrl+Alt+P", "Ctrl+Alt+9" })
                     Check.ConfigurationFailure(() => Hotkey.Parse(value), "InvalidHotkey");
             }),
+            ["Helper exits preserve the page but renderer and unknown failures stop it"] = async () =>
+            {
+                var surface = new FakeSurface();
+                using var session = new ProjectionSession(_ => surface);
+                await session.StartAsync(Request, Local, Displays, true);
+                var notices = new List<Failure>();
+                foreach (var kind in new[] { CoreWebView2ProcessFailedKind.GpuProcessExited,
+                    CoreWebView2ProcessFailedKind.UtilityProcessExited, CoreWebView2ProcessFailedKind.SandboxHelperProcessExited })
+                    ProjectionSurface.ReportProcessFailure(kind, notices.Add, session.Fail);
+                Check.True(notices.Count == 3 && !surface.Disposed && session.Status.State == ProjectionState.Active,
+                    "A helper exit stopped the page or failed to notify the operator");
+                ProjectionSurface.ReportProcessFailure(CoreWebView2ProcessFailedKind.RenderProcessExited, notices.Add, session.Fail);
+                Check.True(surface.Disposed && session.Status.Failure?.Code == "RendererProcessFailed", "Renderer exit was ignored");
+                ProjectionSurface.ReportProcessFailure((CoreWebView2ProcessFailedKind)(-1), notices.Add, session.Fail);
+                Check.Equal(-1, session.Status.Failure?.NativeCode, "An unknown failure was treated as recoverable");
+            },
             ["Local content stays in its selected directory"] = Sync(() =>
             {
                 var content = ContentSource.Create(null);
                 Check.Equal("LocalFile", content.Kind, "Default fixture kind");
+                Check.Equal("index.html", content.DisplayName, "Local label exposed directory information");
                 Check.True(content.AllowsNavigation(content.Uri.AbsoluteUri), "Default file blocked");
                 Check.True(content.AllowsNavigation(new Uri(content.Uri, "next.html").AbsoluteUri), "Same-folder navigation blocked");
                 Check.True(!content.AllowsNavigation(new Uri(content.Uri, "../outside.html").AbsoluteUri), "Directory escape accepted");
@@ -278,6 +296,9 @@ internal static class PolicyChecks
             ["HTTPS content permits only the same origin"] = Sync(() =>
             {
                 var source = ContentSource.Create("https://example.invalid/start?token=PRIVATE_VALUE");
+                Check.Equal("https://example.invalid", source.DisplayName, "Source label exposed a path or query");
+                Check.Equal("https://example.invalid:444", ContentSource.Create("https://example.invalid:444/secret#hidden").DisplayName,
+                    "Source label lost a non-default port or exposed a fragment");
                 Check.True(source.AllowsNavigation("https://EXAMPLE.invalid/next"), "Same origin blocked");
                 Check.True(!source.AllowsNavigation("https://other.invalid/next"), "Foreign origin accepted");
                 Check.True(!source.AllowsNavigation("https://example.invalid:444/next"), "Different port accepted");
@@ -495,9 +516,28 @@ internal static class PolicyChecks
                     "Button ownership transitions");
                 var xButton = PerDisplaySurface.DecodeMouse(0x020B, new IntPtr((2 << 16) | 64), Position(20, 30), point => point)!.Value;
                 Check.True(xButton is { IsDown: true, Button: 64, Data: 2 }, "Second X-button mapping");
+                var plan = ProjectionPolicy.Evaluate(PerDisplayRequest(["right", "primary"]), Local, PerDisplayDisplays, true).Plan!;
+                var layout = PerDisplayLayout.Create(plan).Layout!;
+                foreach (var message in new[] { 0x0200, 0x0201, 0x0202, 0x0205, 0x020A, 0x020E })
+                {
+                    var packet = PerDisplaySurface.DecodeMouse(message, IntPtr.Zero, Position(300, 200), point => point)!.Value;
+                    Check.True(!packet.CanRoute(layout, 0) && (packet with { Point = new(940, 200) }).CanRoute(layout, 0),
+                        "Uncaptured input ignored the foreground mask");
+                    Check.Equal(message is 0x0200 or 0x0202, packet.CanRoute(layout, 1),
+                        "Background capture must retain movement and the matching button release only");
+                }
                 Check.True(PerDisplaySurface.DecodeMouse(0x0100, IntPtr.Zero, IntPtr.Zero, point => point) is null,
                     "Keyboard messages were forwarded");
             }),
+            ["Reordering unchanged displays does not invalidate the retained foreground selection"] = async () =>
+            {
+                using var session = new ProjectionSession(_ => new FakeSurface());
+                await session.StartAsync(PerDisplayRequest(["right", "primary"]), Local, PerDisplayDisplays, true);
+                session.ChangeEnvironment("SessionLocked", Local with { Unlocked = false }, PerDisplayDisplays, true);
+                session.ChangeEnvironment("SessionUnlocked", Local, PerDisplayDisplays.Reverse().ToArray(), true);
+                Check.True(session.Status.State == ProjectionState.Active &&
+                    session.Status.Plan!.ForegroundDisplays!.SequenceEqual(["right", "primary"]), "Display enumeration order invalidated an unchanged selection");
+            },
             ["PerDisplay selection survives validated lock resume and display loss stops it"] = async () =>
             {
                 using (var rejected = new ProjectionSession(_ => throw new CheckException("Renderer factory ran for an invalid per-display request")))
@@ -520,7 +560,9 @@ internal static class PolicyChecks
             },
             ["Missing display and out-of-bounds regions are not silently clamped"] = Sync(() =>
             {
-                Check.Equal("DisplayUnavailable", ProjectionPolicy.Evaluate(Request with { DisplayId = "missing" }, Local, Displays, true).Failure!.Code, "Missing monitor");
+                var missing = ProjectionPolicy.Evaluate(Request with { DisplayId = "missing" }, Local, Displays, true).Failure!;
+                Check.Equal("DisplayUnavailable", missing.Code, "Missing monitor");
+                Check.True(missing.Message.Contains("missing") && missing.Message.Contains("primary"), "Display error omitted requested or current ID");
                 foreach (var region in new[] { new Region(1900, 0, 320, 240), new Region(int.MaxValue, 0, 320, 240), new Region(0, 0, int.MaxValue, 240) })
                     Check.Equal("InvalidRegion", ProjectionPolicy.Evaluate(Request with { Region = region }, Local, Displays, true).Failure!.Code, "Bounds rejection");
             }),
@@ -568,6 +610,19 @@ internal static class PolicyChecks
                 Check.True(session.Status.EffectiveBackend is null && surface.Hidden && surface.Disposed, "Pause cleanup");
                 session.Dispose();
                 Check.Equal(ProjectionState.Stopped, session.Status.State, "Exit state");
+            },
+            ["Hide failure still releases the retired renderer"] = async () =>
+            {
+                var surface = new FakeSurface { OnHide = () => throw new SurfaceException(new("HideFailed", "Expected")) };
+                using var session = new ProjectionSession(_ => surface);
+                await session.StartAsync(Request, Local, Displays, true);
+                try { session.Suspend("UserPause"); }
+                catch (SurfaceException exception) when (exception.Failure.Code == "HideFailed")
+                {
+                    Check.True(surface.Disposed, "A failed hide skipped renderer disposal");
+                    return;
+                }
+                throw new CheckException("Hide failure was not reported");
             },
             ["A fault during show cannot be overwritten by Active"] = async () =>
             {

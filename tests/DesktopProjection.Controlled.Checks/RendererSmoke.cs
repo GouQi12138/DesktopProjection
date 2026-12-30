@@ -56,13 +56,10 @@ internal sealed class RendererSmoke : ApplicationContext
         long? parentWindow = null;
         try
         {
-            var wallpaper = _iconLayer == IconLayer.BehindIcons ? DesktopWallpaperLayer.Probe() : null;
-            if (wallpaper is not null)
-                Check.True(SessionProbe.Read() is { CanInteract: true, Kind: SessionKind.Local }, "Background checks require an unlocked Local session.");
-            wallpaper?.Verify(IntPtr.Zero);
             var source = ContentSource.Create(null);
             CheckControlSelections(HostOptions.Parse([]), source);
             controlSelectionCases++;
+            CheckPanelReadiness();
             foreach (var backend in Enum.GetValues<Backend>())
             foreach (var interaction in Enum.GetValues<Interaction>())
             foreach (var windowPolicy in Enum.GetValues<WindowPolicy>())
@@ -78,6 +75,10 @@ internal sealed class RendererSmoke : ApplicationContext
             CheckControlSelections(HostOptions.Parse(["--backend", "WorkerWExperimental", "--interaction", "Focused", "--layout", "SpanDisplays",
                 "--icon-layer", "PerDisplay", "--foreground-monitors", "unavailable-display"]), source);
             controlSelectionCases++;
+            if (parented)
+                Check.True(SessionProbe.Read() is { CanInteract: true, Kind: SessionKind.Local }, "Parented checks require an unlocked Local session.");
+            var wallpaper = _iconLayer == IconLayer.BehindIcons ? DesktopWallpaperLayer.Probe() : null;
+            wallpaper?.Verify(IntPtr.Zero);
             Directory.CreateDirectory(_runDirectory);
             session = new ProjectionSession(plan =>
             {
@@ -117,7 +118,8 @@ internal sealed class RendererSmoke : ApplicationContext
             {
                 CheckSpanRegion(active);
                 presentationChecks.Add("SpanFullscreenDetectionOptOutBeforeShow");
-                var viewport = await active.WebView.ExecuteScriptAsync("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]");
+                var viewport = await active.WebView.ExecuteScriptAsync("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]")
+                    .WaitAsync(TimeSpan.FromSeconds(5));
                 using var size = JsonDocument.Parse(viewport);
                 Check.True(Math.Abs(size.RootElement[0].GetDouble() - 1280) <= 2 &&
                     Math.Abs(size.RootElement[1].GetDouble() - 720) <= 2, "The browser does not have one full-span viewport");
@@ -163,6 +165,7 @@ internal sealed class RendererSmoke : ApplicationContext
                     const serialized = document.getElementById("report").value;
                     const report = JSON.parse(serialized);
                     return {
+                        inlineChoices: [...document.querySelectorAll("select")].every(item => item.size > 1 && item.value),
                         activations: report.buttonActivations,
                         history: report.recentEvents.length,
                         redacted: !serialized.includes("E01_PRIVATE_SENTINEL") && !serialized.includes(InputLabQualification.samples.ime),
@@ -177,6 +180,7 @@ internal sealed class RendererSmoke : ApplicationContext
             using (var data = JsonDocument.Parse(result))
             {
                 activations = data.RootElement.GetProperty("activations").GetInt32();
+                Check.True(data.RootElement.GetProperty("inlineChoices").GetBoolean(), "Trial choices must be inline and initialized");
                 Check.Equal(1000, activations, "Actual WebView2 DOM action count");
                 Check.Equal(200, data.RootElement.GetProperty("history").GetInt32(), "Bounded history");
                 Check.True(data.RootElement.GetProperty("redacted").GetBoolean(), "Input text escaped into the report");
@@ -191,6 +195,7 @@ internal sealed class RendererSmoke : ApplicationContext
             }
             Check.True(NativeMethods.GetForegroundWindow() != active.Handle, "Scripted trial setup stole foreground focus");
             Check.True(!active.WebView.Settings.AreHostObjectsAllowed && !active.WebView.Settings.IsWebMessageEnabled, "Content bridge is not disabled");
+            Check.True(!active.ExternalDropAllowed, "External file drops are enabled");
 
             if (_windowPolicy == WindowPolicy.DesktopAnchoredExperimental)
             {
@@ -274,7 +279,8 @@ internal sealed class RendererSmoke : ApplicationContext
                     Check.True(foreground != active.Handle && foreground != occluder.Handle, "Z-order regression stole foreground focus");
                 }
                 presentationChecks.Add("VisibleDesktopEntryRaisesAboveOwnedWindow");
-                var retained = await active.WebView.ExecuteScriptAsync("JSON.parse(document.getElementById('report').value).buttonActivations");
+                var retained = await active.WebView.ExecuteScriptAsync("JSON.parse(document.getElementById('report').value).buttonActivations")
+                    .WaitAsync(TimeSpan.FromSeconds(5));
                 Check.Equal("1000", retained, "Presentation changes lost page state");
                 presentationChecks.Add("PageStateRetained");
             }
@@ -310,7 +316,8 @@ internal sealed class RendererSmoke : ApplicationContext
                 if (!parented)
                 {
                     NativeMethods.ShowWindow(active.Handle, 7);
-                    await UntilAsync(() => !NativeMethods.IsIconic(active.Handle), "Span minimized-window restore");
+                    await UntilAsync(() => session.Status.Failure is { } failure
+                        ? throw new SurfaceException(failure) : !NativeMethods.IsIconic(active.Handle), "Span minimized-window restore");
                     Check.True(!Screen.AllScreens.Any(screen => screen.Bounds.IntersectsWith(active.Bounds)), "Restored span overlaps a monitor");
                     presentationChecks.Add("SpanMaskSurvivesNativeMinimizeRestore");
                 }
@@ -515,7 +522,8 @@ internal sealed class RendererSmoke : ApplicationContext
         checks.Add("SynchronousZOrderRaiseRejection");
         checks.Add("StableDesktopReferenceWithoutRepositionLoop");
         CheckDesktopLayerTransitions(checks, snapshots);
-        var retained = await surface.WebView.ExecuteScriptAsync("JSON.parse(document.getElementById('report').value).buttonActivations");
+        var retained = await surface.WebView.ExecuteScriptAsync("JSON.parse(document.getElementById('report').value).buttonActivations")
+            .WaitAsync(TimeSpan.FromSeconds(5));
         Check.Equal("1000", retained, "Residency lost renderer state");
         checks.Add("PageStateRetained");
     }
@@ -632,6 +640,32 @@ internal sealed class RendererSmoke : ApplicationContext
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyWindow(IntPtr hwnd);
 
+    private static void CheckPanelReadiness()
+    {
+        var options = HostOptions.Parse(["--source", "https://example.invalid/PRIVATE_PATH?token=PRIVATE_VALUE"]);
+        using var panel = new ControlPanel(options, ContentSource.Create(options.Source));
+        _ = panel.Handle;
+        var children = Descendants(panel).ToArray();
+        foreach (var control in children) _ = control.Handle;
+        panel.Size = panel.MinimumSize;
+        panel.PerformLayout();
+        Check.True(children.OfType<Label>().Any(label => label.Text.Contains("https://example.invalid")) &&
+            children.All(control => !control.Text.Contains("PRIVATE_")), "Control panel did not redact the source URL");
+        var start = children.OfType<Button>().Single(button => button.Text == "Start surface");
+        var consent = children.OfType<CheckBox>().Single();
+        foreach (var action in start.Parent!.Controls.Cast<Control>().Append(consent))
+        {
+            var bounds = panel.RectangleToClient(action.RectangleToScreen(action.ClientRectangle));
+            Check.True(!bounds.IsEmpty && panel.ClientRectangle.Contains(bounds), "An action is clipped at minimum size");
+        }
+        Check.True(!start.Enabled && !consent.Checked, "Unconfirmed controls allowed Start");
+        consent.Checked = true;
+        Check.True(!start.Enabled, "Consent bypassed the unregistered emergency control");
+        children.OfType<TextBox>().Single(control => control.Text == "auto").Text = "0,0,100,100";
+        Check.True(!consent.Checked && !start.Enabled && children.OfType<Label>().Any(label => label.Text.Contains("320 by 240")),
+            "Invalid placement retained consent or failed to explain the refusal");
+    }
+
     private static void CheckControlSelections(HostOptions options, ContentSource source)
     {
         using var panel = new ControlPanel(options, source);
@@ -658,6 +692,7 @@ internal sealed class RendererSmoke : ApplicationContext
         layout.SelectedItem = DisplayLayout.SpanDisplays;
         iconLayer.SelectedItem = IconLayer.AboveIcons;
         Verify(Backend.DesktopOverlay, Interaction.Focused, WindowPolicy.DesktopCompanion, DisplayLayout.SpanDisplays, IconLayer.AboveIcons);
+        consent.Checked = true;
         layout.SelectedItem = DisplayLayout.SelectedDisplay;
         Verify(Backend.DesktopOverlay, Interaction.Focused, WindowPolicy.DesktopCompanion, DisplayLayout.SelectedDisplay, IconLayer.AboveIcons);
         consent.Checked = true;

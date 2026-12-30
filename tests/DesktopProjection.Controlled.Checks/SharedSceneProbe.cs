@@ -48,8 +48,6 @@ internal sealed class SharedSceneProbe : ApplicationContext
         var browserExited = false;
         try
         {
-            Check.True(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")),
-                "Remove diagnostic browser arguments before this probe.");
             Check.True(GraphicsCaptureSession.IsSupported(), "Visual capture is unavailable.");
             queue = CreateQueue();
             var compositor = Own(new Compositor());

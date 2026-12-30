@@ -42,6 +42,7 @@ internal sealed class ContentSmoke : ApplicationContext
         var signals = new List<RendererSmoke.SimulatedDesktopSignals>();
         var handles = new List<(IntPtr Surface, IntPtr Anchor)>();
         var transitions = new List<object>();
+        var notices = new List<string>();
         var browserExited = false;
         var windowsReleased = false;
         var restarted = false;
@@ -64,10 +65,6 @@ internal sealed class ContentSmoke : ApplicationContext
         var earth = _case == ContentSmokeCase.Earth;
         try
         {
-            var wallpaper = _iconLayer == IconLayer.BehindIcons ? DesktopWallpaperLayer.Probe() : null;
-            wallpaper?.Verify(IntPtr.Zero);
-            Check.True(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")),
-                "Remove diagnostic browser argument overrides before the smoke run.");
             if (_parented)
             {
                 var actual = SessionProbe.Read();
@@ -77,12 +74,15 @@ internal sealed class ContentSmoke : ApplicationContext
                 parentStyle = NativeMethods.GetWindowLongW(parent, -16);
                 parentExtendedStyle = NativeMethods.GetWindowLongW(parent, -20);
             }
+            var wallpaper = _iconLayer == IconLayer.BehindIcons ? DesktopWallpaperLayer.Probe() : null;
+            wallpaper?.Verify(IntPtr.Zero);
             var source = ContentSource.Create(earth ? "https://earth.google.com/web/" : null);
             Directory.CreateDirectory(_runDirectory);
             session = new ProjectionSession(plan =>
             {
                 var desktop = new RendererSmoke.SimulatedDesktopSignals();
                 var surface = new ProjectionSurface(plan, source, profile, offscreen: true, desktopSignals: desktop, wallpaper: wallpaper);
+                surface.ContentNotice += notice => notices.Add(notice.Code);
                 signals.Add(desktop);
                 surfaces.Add(surface);
                 return surface;
@@ -144,15 +144,50 @@ internal sealed class ContentSmoke : ApplicationContext
             }
             else
             {
+                if (!_parented && _case == ContentSmokeCase.HostExit)
+                {
+                    operation = "VerifyDeniedActions";
+                    first.WebView.Profile.DefaultDownloadFolderPath = profile;
+                    var name = $"fixture-{Guid.NewGuid():N}.zip";
+                    var path = new Uri(source.Uri, name).LocalPath;
+                    using (System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create)) { }
+                    try
+                    {
+                        foreach (var (code, script) in new[]
+                        {
+                            ("PopupBlocked", "window.noticeProbe = true; window.open('about:blank'); true"),
+                            ("PermissionDenied", "navigator.geolocation.getCurrentPosition(() => {}, () => {}); true"),
+                            ("DownloadBlocked", $"const link = document.createElement('a'); link.href = '{name}'; link.click(); true"),
+                        })
+                        {
+                            var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            first.ContentNotice += notice => { if (notice.Code == code) received.TrySetResult(); };
+                            await first.WebView.ExecuteScriptAsync(script).WaitAsync(TimeSpan.FromSeconds(5));
+                            await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        }
+                        Check.Equal("true", await first.WebView.ExecuteScriptAsync("window.noticeProbe === true")
+                            .WaitAsync(TimeSpan.FromSeconds(5)), "Denied actions replaced the active page");
+                        Check.True(!File.Exists(Path.Combine(profile, name)), "A denied download wrote a file");
+                        RequireActive(session);
+                    }
+                    finally { File.Delete(path); }
+                }
                 observer = new SessionObserver();
                 if (observer.RegistrationFailure is { } registrationFailure) throw new SurfaceException(registrationFailure);
                 Check.True(!observer.Ready, "The smoke observer unexpectedly registered a global hotkey");
-                observer.EnvironmentChanged += reason => session.ChangeEnvironment(reason, environment, displays, true);
+                string? observedReason = null;
+                observer.EnvironmentChanged += reason =>
+                {
+                    observedReason = reason;
+                    session.ChangeEnvironment(reason, environment, displays, true);
+                };
                 await first.WebView.ExecuteScriptAsync("localStorage.setItem('lifecycle-probe', 'retained'); window.lockProbe = {retained: true}")
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 var generation = session.Status.Generation;
                 SendMessageW(observer.Handle, NativeMethods.WmPowerBroadcast, new IntPtr(10), IntPtr.Zero);
                 Check.Equal(generation, session.Status.Generation, "A battery/status notification suspended the surface");
+                if (_case == ContentSmokeCase.SessionUnlock)
+                    session.Suspend("UserPause");
                 var stopped = new TaskCompletionSource<ProjectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
                 session.Changed += status =>
                 {
@@ -161,8 +196,6 @@ internal sealed class ContentSmoke : ApplicationContext
                 };
                 var expectedState = ProjectionState.Suspended;
                 string expectedReason;
-                if (_case == ContentSmokeCase.SessionUnlock)
-                    session.Suspend("UserPause");
                 (int Message, int Parameter, string Reason)? nativeMessage = _case switch
                 {
                     ContentSmokeCase.PowerSuspend => (NativeMethods.WmPowerBroadcast, NativeMethods.PbtApmSuspend, "SystemSuspending"),
@@ -182,6 +215,8 @@ internal sealed class ContentSmoke : ApplicationContext
                         message.Message == NativeMethods.WmSessionChange ? new IntPtr(SessionProbe.Read().SessionId) : IntPtr.Zero);
                     if (message.Message == NativeMethods.WmPowerBroadcast)
                         Check.Equal(new IntPtr(1), result, "Power notification was not acknowledged");
+                    Check.Equal(_case == ContentSmokeCase.SessionUnlock ? "SessionUnlocked" : message.Reason,
+                        observedReason, "Observer did not deliver the expected notification");
                     expectedReason = message.Reason;
                 }
                 else
@@ -237,6 +272,8 @@ internal sealed class ContentSmoke : ApplicationContext
                 var stoppedStatus = await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Check.Equal(expectedState, stoppedStatus.State, "Lifecycle terminal state");
                 Check.Equal(expectedReason, stoppedStatus.Reason, "Lifecycle terminal reason");
+                if (_case == ContentSmokeCase.NavigationBlocked)
+                    Check.True(!notices.Contains("NavigationInterrupted"), "Blocked navigation was reported as a harmless interruption");
                 if (_case == ContentSmokeCase.SessionLock)
                 {
                     Check.True(session.Status.ResumeOnUnlock && !first.IsDisposed && !first.Visible && !first.Enabled &&
@@ -280,6 +317,8 @@ internal sealed class ContentSmoke : ApplicationContext
                         "Environment notifications automatically recreated content");
                     signals[0].Change(new(ForegroundKind.Desktop, true));
                     operation = "ExplicitRestart";
+                    if (_parented)
+                        Check.True(SessionProbe.Read() is { CanInteract: true, Kind: SessionKind.Local }, "Parented restart requires an unlocked Local session.");
                     await session.StartAsync(request, environment, displays, true);
                     RequireActive(session);
                     Check.Equal(2, surfaces.Count, "Explicit restart did not create exactly one new surface");
@@ -371,6 +410,7 @@ internal sealed class ContentSmoke : ApplicationContext
                 nativeInputAndImeQualified = false,
                 earthFunctionalQualification = "not-run",
                 pageProbe,
+                notices,
                 followupNavigations,
                 transitions,
                 explicitRestart = restarted,

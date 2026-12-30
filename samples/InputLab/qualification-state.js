@@ -3,17 +3,19 @@
 (function () {
     const samples = Object.freeze({ key: "a", ime: "\u4e2d\u6587\u8f93\u5165\u6d4b\u8bd5" });
     const cases = Object.freeze([
-        { id: "click-count", label: "Button activation count", counted: true, referenceCount: 1000, requirements: ["FR-03"], instructions: "Activate the count button exactly the expected number of times, then finish. Check separately that no desktop icon or other app also acted." },
-        { id: "key-count", label: "Single-key down/up count", counted: true, referenceCount: 1000, requirements: ["FR-03", "FR-04"], instructions: "Click the text field. Press and release the unmodified A key exactly the expected number of times, without holding it or using IME." },
-        { id: "drag-release", label: "Drag outside the pad", counted: true, referenceCount: 50, requirements: ["FR-05"], instructions: "Start each drag in the pad, move outside the pad, then release or allow cancellation. This observes the page boundary, not a qualified cross-monitor path." },
-        { id: "wheel-directions", label: "Wheel and actual scrolling", counted: false, referenceCount: null, requirements: ["FR-06"], instructions: "In the two-axis scroll area, scroll down/up and right/left. Both wheel directions and resulting scroll-position changes must be observed; event counts are not detents." },
-        { id: "ime-commit", label: "IME composition and commit", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Use an IME to compose and commit the displayed sample into the empty text field, then finish. Matching text alone is not proof of native IME correctness." },
-        { id: "ime-cancel", label: "IME composition and cancel", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Begin composing in the empty text field, then cancel composition without committing. Finish with the field empty. The legacy host may close on Escape; use the controlled host for this case." }
+        { id: "click-count", label: "Button activations", counted: true, referenceCount: 1000, requirements: ["FR-03"], instructions: "Activate the count button the expected number of times. Check that no desktop icon or other app also acted." },
+        { id: "key-count", label: "A key presses", counted: true, referenceCount: 1000, requirements: ["FR-03", "FR-04"], instructions: "In the text field, press and release A without modifiers, repeats or IME." },
+        { id: "drag-release", label: "Drag outside pad", counted: true, referenceCount: 50, requirements: ["FR-05"], instructions: "Start in the pad, move outside it, then release or allow cancellation. This does not qualify cross-monitor input." },
+        { id: "wheel-directions", label: "Wheel directions", counted: false, referenceCount: null, requirements: ["FR-06"], instructions: "Scroll down, up, right and left in the scroll area. Both wheel input and actual scrolling must be observed." },
+        { id: "ime-commit", label: "IME commit", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Use an IME to compose and commit the displayed sample into the empty text field." },
+        { id: "ime-cancel", label: "IME cancel", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Begin one composition in the empty text field, then cancel without committing. Finish with the field empty." }
     ].map(value => Object.freeze({ ...value, requirements: Object.freeze(value.requirements) })));
     const contextValues = Object.freeze({
         session: Object.freeze(["Unspecified", "Local", "Remote"]),
-        backend: Object.freeze(["Unspecified", "Browser", "PreviewWindow", "DesktopOverlay", "Legacy"]),
-        windowPolicy: Object.freeze(["Unspecified", "Ordinary", "DesktopCompanion"]),
+        backend: Object.freeze(["Unspecified", "Browser", "PreviewWindow", "DesktopOverlay", "WorkerWExperimental"]),
+        windowPolicy: Object.freeze(["Unspecified", "Ordinary", "DesktopCompanion", "DesktopAnchoredExperimental"]),
+        layout: Object.freeze(["Unspecified", "SelectedDisplay", "SpanDisplays"]),
+        iconLayer: Object.freeze(["Unspecified", "AboveIcons", "BehindIcons", "PerDisplay"]),
         interaction: Object.freeze(["Unspecified", "Focused", "Passive"]),
         device: Object.freeze(["Unspecified", "MouseKeyboard", "Touch", "Pen", "Synthetic"])
     });
@@ -66,7 +68,7 @@
                 evidence: { trustedEvents: 0, syntheticEvents: 0, unknownTrustEvents: 0 },
                 observed: {
                     activations: 0, keyDowns: 0, keyUps: 0, repeatDowns: 0, unexpectedKeySamples: 0,
-                    unknownKeySamples: 0, unknownRepeatFlags: 0, modifierEvents: 0, unmatchedKeyUps: 0,
+                    unknownKeySamples: 0, unknownRepeatFlags: 0, modifierEvents: 0, unmatchedKeyUps: 0, overlappingKeyDowns: 0,
                     pointerStarts: 0, pointerReleases: 0, pointerCancellations: 0, movedGestures: 0,
                     pointerTypes: { mouse: 0, touch: 0, pen: 0, unknown: 0 },
                     gesturesOutsidePad: 0, duplicatePointerStarts: 0, unmatchedPointerEnds: 0, unknownPadBounds: 0,
@@ -117,7 +119,11 @@
                 if (entry.type === "keydown") {
                     if (typeof entry.repeat !== "boolean") observed.unknownRepeatFlags++;
                     if (entry.repeat === true) observed.repeatDowns++;
-                    else { observed.keyDowns++; current.heldKeys++; }
+                    else {
+                        if (current.heldKeys) observed.overlappingKeyDowns++;
+                        observed.keyDowns++;
+                        current.heldKeys++;
+                    }
                 } else {
                     observed.keyUps++;
                     if (current.heldKeys > 0) current.heldKeys--;
@@ -223,7 +229,8 @@
                         equalCount(observed.keyUps, current.expectedActions, "KeyUpCount");
                         if (observed.heldKeys) issue("UnreleasedKeys");
                         if (observed.repeatDowns) issue("UnexpectedKeyRepeat", true);
-                        if (observed.modifierEvents || observed.unexpectedKeySamples || observed.unmatchedKeyUps) issue("UnexpectedKeySequence", true);
+                        if (observed.modifierEvents || observed.unexpectedKeySamples || observed.unmatchedKeyUps || observed.overlappingKeyDowns)
+                            issue("UnexpectedKeySequence", true);
                         if (observed.unknownKeySamples || observed.unknownRepeatFlags) issue("KeySampleNotObserved");
                         break;
                     case "drag-release":
@@ -241,7 +248,9 @@
                         break;
                     default:
                         if (!observed.compositionsStarted || !observed.compositionsEnded || observed.compositionActive) issue("CompositionIncomplete");
-                        if (observed.duplicateCompositionStarts || observed.unmatchedCompositionEnds) issue("UnexpectedCompositionSequence", true);
+                        if (observed.duplicateCompositionStarts || observed.unmatchedCompositionEnds ||
+                            (current.caseId === "ime-cancel" && observed.compositionsStarted > 1))
+                            issue("UnexpectedCompositionSequence", true);
                         if (observed.unknownCompositionEnds) issue("CompositionEndNotObserved");
                         sampleMatches = current.caseId === "ime-commit" ? textValue === samples.ime : textValue === "";
                         if (!sampleMatches) issue("ExpectedTextMismatch", true);

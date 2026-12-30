@@ -62,8 +62,7 @@ Evaluate WinUI 3 for the control UI, not as a grant to embed inside
 system processes. Add packages only for a demonstrated need, pin versions, and
 update lockfiles intentionally. Do not introduce preview SDKs, services, native
 brokers, or multiple rendering frameworks without a recorded decision.
-Do not ship diagnostic WebView2 browser flags as production dependencies. The
-full archive audit supplies corrections to the older blanket flag recommendations.
+Do not ship diagnostic WebView2 browser flags as production dependencies.
 
 ## Safety and diagnostics
 

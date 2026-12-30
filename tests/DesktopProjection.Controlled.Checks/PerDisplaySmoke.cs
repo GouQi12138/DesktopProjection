@@ -149,7 +149,10 @@ internal sealed class PerDisplaySmoke : ApplicationContext
         Check.Equal("true", await surface.WebView.ExecuteScriptAsync(
             "window.__perDisplayMove = null; addEventListener('mousemove', e => window.__perDisplayMove = [e.clientX, e.clientY], true); true")
             .WaitAsync(TimeSpan.FromSeconds(5)), "Mouse mapping listener");
-        surface.SendTestMove(new Point(300, 200));
+        void Send(int message, int x, bool pressed = false) =>
+            surface.ForwardMouse(PerDisplaySurface.DecodeMouse(message, new IntPtr(pressed ? 1 : 0),
+                new IntPtr((200 << 16) | x), point => point)!.Value);
+        Send(0x0200, 940);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         string observed;
         do
@@ -158,15 +161,47 @@ internal sealed class PerDisplaySmoke : ApplicationContext
             observed = await surface.WebView.ExecuteScriptAsync("JSON.stringify(window.__perDisplayMove)").WaitAsync(deadline.Token);
         }
         while (observed == "\"null\"");
-        Check.Equal("\"[300,200]\"", observed, "Forwarded mouse coordinates no longer match the shared scene");
+        Check.Equal("\"[940,200]\"", observed, "Forwarded mouse coordinates no longer match the shared scene");
         _checks.Add("RuntimeInputWindowOffDisplayAndMouseMappingPreserved");
+
+        _phase = "CancelledDrag";
+        await surface.WebView.ExecuteScriptAsync("""
+            document.getElementById('per-display-pixel-control').remove();
+            const pad = document.getElementById('drag-pad'), button = document.getElementById('click-target');
+            pad.style.cssText = button.style.cssText = 'position:fixed;top:100px;left:700px;width:200px;height:200px;z-index:10';
+            button.style.left = '920px';
+            window.dragTrace = [];
+            for (const type of ['gotpointercapture', 'lostpointercapture', 'pointerup', 'click'])
+                document.addEventListener(type, e => dragTrace.push(type + ':' + e.target.id), true);
+            """).WaitAsync(deadline.Token);
+        Send(0x0201, 750, true);
+        Send(0x0200, 800, true);
+        async Task WaitForEvent(string type)
+        {
+            while (await surface.WebView.ExecuteScriptAsync($"dragTrace.includes('{type}')").WaitAsync(deadline.Token) != "true")
+                await Task.Delay(20, deadline.Token);
+        }
+        await WaitForEvent("gotpointercapture:drag-pad");
+        surface.CancelGesture();
+        await WaitForEvent("lostpointercapture:drag-pad");
+        Send(0x0202, 800);
+        Send(0x0200, 1000);
+        Send(0x0201, 1000, true);
+        Send(0x0202, 1000);
+        await WaitForEvent("click:click-target");
+        Check.Equal("\"gotpointercapture:drag-pad,lostpointercapture:drag-pad,pointerup:click-target,click:click-target\"",
+            await surface.WebView.ExecuteScriptAsync("dragTrace.join(',')").WaitAsync(deadline.Token),
+            "Interrupted drag activated a target or disturbed the next click");
+        Check.Equal(ProjectionState.Active, _session.Status.State, "Cancelled drag stopped the page");
+        _checks.Add("CancelledDragReleasesPointerAndNextClickActsOnce");
     }
 
     private async Task CheckContentPolicyAsync(PerDisplaySurface surface)
     {
         _phase = "ContentPolicy";
-        Check.True(!surface.WebView.Settings.AreDefaultContextMenusEnabled && !surface.ExternalDropAllowed,
-            "Browser-native menus or page file drops are enabled");
+        Check.True(!surface.WebView.Settings.AreDefaultContextMenusEnabled &&
+            !surface.WebView.Settings.AreBrowserAcceleratorKeysEnabled && !surface.ExternalDropAllowed,
+            "Browser-native menus, accelerators or page file drops are enabled");
         _checks.Add("BrowserMenusAndPageFileDropsDisabled");
         // S04 set a process AUMID defensively; the host does not. Record whether the renderer assigns one itself.
         Check.True(ReadWindowAppUserModelId(PerDisplayLayers.GetAncestor(surface.Handle, 2)) is null &&

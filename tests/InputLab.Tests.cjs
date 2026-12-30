@@ -202,6 +202,16 @@ test("key trials report repeats, modifiers, wrong samples and held keys", () => 
     assert.ok(unknown.finish().issues.includes("KeySampleNotObserved"));
 });
 
+test("balanced totals cannot hide an overlapping non-repeat A press", () => {
+    const trial = trialFixture("key-count", 2);
+    for (const type of ["keydown", "keydown", "keyup", "keyup"]) {
+        trial.send(type, "text-input", { repeat: false }, { matchesKeySample: true });
+    }
+    const report = trial.finish();
+    assert.equal(report.comparison, "mismatch");
+    assert.ok(report.issues.includes("UnexpectedKeySequence"));
+});
+
 test("drag trials balance releases/cancellations without double-counting capture loss", () => {
     const testCase = trialFixture("drag-release", 2);
     testCase.send("pointerdown", "drag-pad", { pointerId: 1, pointerType: "mouse" });
@@ -277,6 +287,19 @@ test("IME cancel cannot be satisfied by committing and then deleting text", () =
     commit.send("compositionstart", "text-input");
     commit.send("compositionend", "text-input", {}, { compositionEndNonempty: true });
     assert.ok(commit.finish("").issues.includes("UnexpectedCommit"));
+});
+
+test("IME cancel counts one sequence; a commit may use multiple segments", () => {
+    for (const committing of [false, true]) {
+        const trial = trialFixture(committing ? "ime-commit" : "ime-cancel");
+        for (let segment = 0; segment < 2; segment++) {
+            trial.send("compositionstart", "text-input");
+            trial.send("compositionend", "text-input", {}, { compositionEndNonempty: committing });
+        }
+        const report = trial.finish(committing ? samples.ime : "");
+        assert.equal(report.comparison, committing ? "match" : "mismatch");
+        if (!committing) assert.ok(report.issues.includes("UnexpectedCompositionSequence"));
+    }
 });
 
 test("blur, hidden-page interruption and cancellation never become a matching trial", () => {

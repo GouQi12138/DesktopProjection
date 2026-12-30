@@ -12,6 +12,11 @@ internal static class Program
             PolicyChecks.RunAsync().GetAwaiter().GetResult();
             return 0;
         }
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")))
+        {
+            Console.Error.WriteLine("Remove WebView2 browser argument overrides before running renderer checks.");
+            return 2;
+        }
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

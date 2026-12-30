@@ -138,7 +138,7 @@ internal static class ProjectionPolicy
         {
             if (request.Backend != Backend.WorkerWExperimental || request.Interaction != Interaction.Focused ||
                 request.WindowPolicy != WindowPolicy.Ordinary || request.Layout != DisplayLayout.SpanDisplays)
-                return (null, new("PerDisplayModeMismatch", "PerDisplay requires WorkerWExperimental, Focused, Ordinary and SpanDisplays; behind-icon displays never receive content input."));
+                return (null, new("PerDisplayModeMismatch", "PerDisplay requires WorkerWExperimental, Focused, Ordinary and SpanDisplays; gestures must start above icons."));
         }
         else if (request.ForegroundDisplays is not null)
             return (null, new("ForegroundDisplaysWithoutPerDisplay", "Foreground display selection applies only to the PerDisplay icon layer."));
@@ -159,7 +159,7 @@ internal static class ProjectionPolicy
         if (request.Backend == Backend.WorkerWExperimental && session.Kind != SessionKind.Local)
             return (null, new("DesktopParentLocalOnly", "The existing-Progman attachment experiment is Local only."));
         if (!safetyReady)
-            return (null, new("SafetyControlUnavailable", "Register the native pause hotkey and session observer before starting."));
+            return (null, new("SafetyControlUnavailable", "Register the native stop hotkey and session observer before starting."));
         if (!request.AllowUnverified)
             return (null, new("QualificationConsentRequired", "Explicitly acknowledge that native input and desktop behavior remain unqualified."));
 
@@ -198,7 +198,7 @@ internal static class ProjectionPolicy
 
         var display = displays.FirstOrDefault(d => request.DisplayId is null ? d.Primary : d.Id == request.DisplayId);
         if (display is null)
-            return (null, new("DisplayUnavailable", "The selected display is unavailable. Select a current display."));
+            return (null, new("DisplayUnavailable", $"Requested display: {request.DisplayId ?? "primary"}. Available: {string.Join(", ", displays.Select(d => d.Id).DefaultIfEmpty("none"))}."));
         if (display.Dpi == 0)
             return (null, new("DisplayDpiUnavailable", "The selected display needs a known effective DPI."));
         var area = display.WorkingArea;
@@ -224,8 +224,8 @@ internal static class ProjectionPolicy
         new Dictionary<string, Capability>
         {
             ["render"] = new(CapabilityState.Unverified, "Owned windowed WebView2 path; environment-specific qualification is pending."),
-            ["mouse"] = new(CapabilityState.Unverified, "Native delivery only; no raw-input or message-forwarding path."),
-            ["wheel"] = new(CapabilityState.Unverified, "Native delivery; E02 physical-input cases are pending."),
+            ["mouse"] = new(CapabilityState.Unverified, "Native window input; PerDisplay uses WebView2 mouse routing and retains foreground capture through release or cancellation."),
+            ["wheel"] = new(CapabilityState.Unverified, "Native window input or PerDisplay WebView2 routing; physical-input cases are pending."),
             ["keyboard"] = new(CapabilityState.Unverified, "Normal focused WebView2 path; exact native counts are pending."),
             ["ime"] = new(CapabilityState.Unverified, "Native focus path; CJK composition qualification is pending."),
             ["touch"] = new(CapabilityState.Unverified, "Device and remote-redirection qualification is pending."),
