@@ -22,3 +22,5 @@ On Windows 11 build 26737, all four off-screen anchored restore trials failed
 before demotion and all four passed after it, with the topmost guard intact.
 The final run passed 65 policy, 22 InputLab and 19 off-screen browser checks.
 Run the [checks](../../README.md#check-the-build) from a short path.
+
+The README graphics are plain SVG files in `docs\images`. Do not add screenshots.

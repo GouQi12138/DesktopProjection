@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="DesktopProjection">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#2dd4bf"/><stop offset="1" stop-color="#115e59"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <path opacity=".45" fill="#fff" stroke="#fff" stroke-width="6" stroke-linejoin="round" d="M64 65 102 84 64 103 26 84Z"/>
+  <path fill="#0f5f59" d="M64 70l6 3-6 3-6-3zM52 76l6 3-6 3-6-3zM40 82l6 3-6 3-6-3z"/>
+  <path fill="#fff" stroke="#fff" stroke-width="6" stroke-linejoin="round" d="M64 23 102 42 64 61 26 42Z"/>
+</svg>

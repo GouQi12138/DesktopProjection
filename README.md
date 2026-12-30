@@ -1,10 +1,43 @@
-# DesktopProjection
+<p align="center"><img src="docs/images/logo.svg" width="120" alt="DesktopProjection logo"></p>
+<h1 align="center">DesktopProjection</h1>
+<p align="center">Show a local page or HTTPS site in a window or on the Windows desktop.</p>
+<p align="center">
+  <a href="#run">Run</a> ·
+  <a href="#project-onto-the-desktop">Project onto the desktop</a> ·
+  <a href="#check-the-build">Check the build</a> ·
+  <a href="samples/InputLab/README.md">Input test page</a>
+</p>
 
-One Windows 11 x64 .NET 10 host renders a local page or HTTPS site in WebView2.
-Use PowerShell 7, .NET SDK 10.0.401 or a later patch in that feature band,
-the x64 .NET 10 Desktop Runtime and WebView2 Evergreen.
+The page opens in an ordinary preview window by default. You can also attach it to
+the desktop in one of three ways. Desktop attachment is experimental, asks for your
+consent and works only in a local session.
+
+<table>
+  <tr>
+    <th width="33%">Above icons</th>
+    <th width="33%">Behind icons</th>
+    <th width="33%">Mixed</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/above.svg" width="260" alt="Web page covering the desktop icons"></td>
+    <td><img src="docs/images/behind.svg" width="260" alt="Desktop icons on top of a web page"></td>
+    <td><img src="docs/images/mixed.svg" width="260" alt="One web page across two displays"></td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">The page covers the icons and is interactive.</td>
+    <td align="center" valign="top">The page sits behind the icons and receives no input.</td>
+    <td align="center" valign="top">One page spans all displays. You choose the displays where it is above the icons.</td>
+  </tr>
+</table>
+
+## Run
+
+Use x64 Windows 11 build 22621 or newer, PowerShell 7, .NET SDK 10.0.401 or a later
+patch in that feature band, the x64 .NET 10 Desktop Runtime and WebView2 Evergreen.
 
 ```powershell
+git clone https://github.com/GouQi12138/DesktopProjection.git
+cd DesktopProjection
 dotnet restore .\DesktopProjection.sln --locked-mode
 dotnet build .\DesktopProjection.sln --no-restore
 $info = .\scripts\Start-Controlled.ps1 -Describe | ConvertFrom-Json
@@ -15,7 +48,7 @@ $info.displays | Format-Table id, primary, dpi
 `-Describe` uses hidden display probes. On exit 3, read `$info.failure` for the
 configuration, session or runtime refusal. `-OpenControls` defaults to an ordinary
 preview of the [offline input page](samples/InputLab/README.md), not a desktop attachment.
-Choose a display, review the stop hotkey and consent, then press **Start surface**.
+Choose a display, check the stop hotkey, tick the consent box, then press **Start surface**.
 **Stop (closes page)**, tray Stop or **Ctrl+Alt+Shift+P** releases the page;
 Start reloads it. A lock can retain the page for validated unlock. Exit from the panel or tray.
 
