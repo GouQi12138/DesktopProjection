@@ -1,14 +1,17 @@
 # Remaining validation
 
-- `DesktopSurfaceCovered` is reproducible during anchored startup with the
-  desktop raised. This is distinct from minimize/restore. Recheck a
-  `BrowserExitTimeout` after blocked navigation separately.
-- On physical mixed displays, check taskbars, Win+D, lock and unlock in longer
-  sessions. Off-screen rendering and a short menu/gesture test are separate checks.
-- Verify focus, drag cancellation, IME and display/DPI changes on real devices.
-  Do not infer remote-session support from a local run.
-- Unexpected destruction of the projection window can leave `Active` displayed
-  until Explorer sends `TaskbarCreated`. Verify that loss of the actual window
-  stops the session without treating normal disposal as a failure.
-- Keep native stop controls independent of browser responsiveness. Require
-  explicit approval for Explorer attachment and recovery experiments.
+These need an approved session on the real desktop. The window checks use a stand-in for
+Explorer and no physical input.
+
+- Start and stop each desktop placement, with the button and with the hotkey. Check that
+  icons and taskbars stay usable and that nothing remains after **Exit**.
+- With the desktop in the foreground, click a text field in the page and type. Each
+  character must reach the page exactly once.
+- Restart Explorer while a page is attached. The controls must stay open and report
+  `SurfaceWindowLost`, the page must not reopen by itself, and **Start** must work again.
+- On physical displays, check Win+D, lock and unlock, drag cancellation, IME, and a change
+  of resolution or scale in longer sessions. Do not infer remote-session support.
+- The controls disappeared twice without a recorded crash; the cause is not known. No exit
+  code was recorded, so nothing ties either run to the console problem that is now fixed.
+  If it happens again, repeat the run with `-TraceLifetime` and read the last state and
+  the exit code.

@@ -4,13 +4,20 @@
 <p align="center">
   <a href="#run">Run</a> ·
   <a href="#project-onto-the-desktop">Project onto the desktop</a> ·
+  <a href="#when-something-stops">When something stops</a> ·
   <a href="#check-the-build">Check the build</a> ·
   <a href="samples/InputLab/README.md">Input test page</a>
 </p>
 
-The page opens in an ordinary preview window by default. You can also attach it to
-the desktop in one of three ways. Desktop attachment is experimental, asks for your
-consent and works only in a local session.
+DesktopProjection shows one page with WebView2. Choose where it appears under
+**Show in**. It is not a topmost HUD: application windows can always cover the page.
+
+| Show in | `-Placement` | Where the page appears |
+|---|---|---|
+| Preview window | `Preview` | A regular window with a title bar. This is the default. |
+| Desktop, above icons | `AboveIcons` | On the desktop, covering the icons. The page receives input. |
+| Desktop, behind icons | `BehindIcons` | Between the icons and the wallpaper. The page receives no input. |
+| Desktop, mixed by display | `Mixed` | One page across all displays: above the icons on the displays you choose, behind them on the others. |
 
 <table>
   <tr>
@@ -23,12 +30,10 @@ consent and works only in a local session.
     <td><img src="docs/images/behind.svg" width="260" alt="Desktop icons on top of a web page"></td>
     <td><img src="docs/images/mixed.svg" width="260" alt="One web page across two displays"></td>
   </tr>
-  <tr>
-    <td align="center" valign="top">The page covers the icons and is interactive.</td>
-    <td align="center" valign="top">The page sits behind the icons and receives no input.</td>
-    <td align="center" valign="top">One page spans all displays. You choose the displays where it is above the icons.</td>
-  </tr>
 </table>
+
+The desktop placements attach the page to Explorer's own desktop window. Windows
+does not document this, so they ask for your approval and work only in a local session.
 
 ## Run
 
@@ -40,77 +45,89 @@ git clone https://github.com/GouQi12138/DesktopProjection.git
 cd DesktopProjection
 dotnet restore .\DesktopProjection.sln --locked-mode
 dotnet build .\DesktopProjection.sln --no-restore
-$info = .\scripts\Start-Controlled.ps1 -Describe | ConvertFrom-Json
-$info.displays | Format-Table id, primary, dpi
-.\scripts\Start-Controlled.ps1 -OpenControls
+.\scripts\Start-Projection.ps1
 ```
 
-`-Describe` uses hidden display probes. On exit 3, read `$info.failure` for the
-configuration, session or runtime refusal. `-OpenControls` defaults to an ordinary
-preview of the [offline input page](samples/InputLab/README.md), not a desktop attachment.
-Choose a display, check the stop hotkey, tick the consent box, then press **Start surface**.
-**Stop (closes page)**, tray Stop or **Ctrl+Alt+Shift+P** releases the page;
-Start reloads it. A lock can retain the page for validated unlock. Exit from the panel or tray.
+The last command opens the controls; nothing is shown until you press **Start**.
+The script fills in the [offline input page](samples/InputLab/README.md). If you open
+`DesktopProjection.exe` directly, enter an `https://` address or choose a file first.
+
+**Stop (closes page)**, the tray menu and **Ctrl+Alt+Shift+P** close the page even if it
+is busy. Start loads it again. Locking Windows hides the page, and unlocking brings
+the same page back.
+
+To get a folder that runs without the repository, use
+`dotnet publish .\src\DesktopProjection -c Release -o <folder>`.
 
 ## Project onto the desktop
 
-The following opens controls for a single interactive Earth viewport across all
-displays. For one display, omit `-Layout SpanDisplays`. You can then add `-Monitor`
-with a display ID (e.g. `-Monitor $info.displays[0].id`) and `-Region '24,24,900,600'`
-for x,y,width,height in physical pixels relative to the display's working area.
-The panel also offers **Fill working area** and **Auto**. Pointer-only mode is not implemented.
-
 ```powershell
-.\scripts\Start-Controlled.ps1 -OpenControls -Backend WorkerWExperimental -Layout SpanDisplays -Source 'https://earth.google.com/web/'
+$displays = (.\scripts\Start-Projection.ps1 -Describe | ConvertFrom-Json).displays
+$displays | Format-Table id, primary, dpi
+
+# One page across all displays, above the icons
+.\scripts\Start-Projection.ps1 -Placement AboveIcons -Layout SpanDisplays -Source 'https://earth.google.com/web/'
+
+# The same page, but behind the icons except on the second display
+.\scripts\Start-Projection.ps1 -Placement Mixed -ForegroundMonitors $displays[1].id -Source 'https://earth.google.com/web/'
 ```
 
-- Above icons: the default `-IconLayer AboveIcons -Interaction Focused`.
-- Behind icons: add `-IconLayer BehindIcons -Interaction Passive`. The page
-  receives no input. Windows may retain its wallpaper window after exit.
-- Mixed: add `-IconLayer PerDisplay -ForegroundMonitors '\\.\DISPLAY2','\\.\DISPLAY3'`
-  to the span command. Select at least one foreground display and leave at least one
-  behind icons. New gestures start only above icons; a captured drag keeps moving
-  across boundaries until release or cancellation. A desktop menu or cancelled
-  drag no longer closes the page. The projection does not accept file drops.
-  Native browser menus, tooltips,
-  pop-up select lists and browser shortcuts are unavailable. Stop before changing layers.
+`-Describe` prints the configuration, session and displays as JSON without opening
+anything. Exit code 2 reports an invalid option. Exit code 3 means that this
+configuration cannot start; `failure` in the output gives the reason.
 
-Navigation outside the chosen local folder or HTTPS origin is blocked and stops
-the page. Pop-ups, permission requests and downloads are denied with a notice.
-An interrupted navigation that never replaced an existing page leaves it open.
-If a graphics, utility or sandbox helper exits, the host shows a notice and
-keeps the page open. Browser or renderer failures still stop the projection.
+On the desktop a page fills the display's working area; in Mixed placement it also
+continues under the taskbar on secondary displays. Add `-Monitor` with a display
+ID to use another display, or `-Region '24,24,900,600'` for x,y,width,height in physical
+pixels inside that area. The controls offer the same choices.
 
-`WorkerWExperimental` attaches an application window to Explorer in a local
-session only. It requires additional consent. `DesktopOverlay` is an independent
-window instead; it does not guarantee desktop residency after Win+D.
-Do not assume physical input, remote sessions or display changes work from a
-successful off-screen test.
+- After unlocking, click the page once before typing. It does not take the focus by itself.
+- Keys go only to the application in the foreground, even if the page also shows a text cursor.
+- In Mixed placement a drag starts above the icons and continues across displays until
+  you release it. Browser menus, tooltips, pop-up lists and browser shortcuts are
+  unavailable, and files cannot be dropped onto the page.
+- After a page behind the icons, Windows may keep its own wallpaper window open.
+
+Navigation outside the chosen local folder or HTTPS origin is blocked and stops the
+page. Pop-ups, permission requests and downloads are denied with a notice.
+
+## When something stops
+
+The first line of the controls gives the reason. `SurfaceClosed` means that you closed
+the preview window. `SurfaceWindowLost` means that Windows destroyed the page's window,
+for example because Explorer ended; press **Start** when the desktop is back.
+
+If the **controls themselves disappear**, record the next run from a PowerShell terminal:
+
+```powershell
+.\scripts\Start-Projection.ps1 -TraceLifetime
+```
+
+Use the same options as in the run being examined, and keep the terminal open until the
+program has closed. Closing the terminal ends the recording, not the program. Each run
+writes a log under `artifacts\build\lifetime` with states, notice and failure codes,
+display IDs and the exit code, but no page addresses. **Exit** normally records
+`reason=HostClosed` and then `exit code=0`. Without an `exit code` line, the recording
+ended before the program did; that is not evidence of a crash.
 
 ## Check the build
 
 ```powershell
 .\scripts\Test-Workspace.ps1 -RequireClean
 node --test .\tests\InputLab.Tests.cjs
-.\scripts\Test-Controlled.ps1 -RendererSmoke -PerDisplaySmoke
+.\scripts\Test-Projection.ps1 -WindowChecks
 ```
 
-Rebuild after editing host or sample files: the scripts run previously built output.
-Node 22+ is for tests only. The last command exercises actual WebView2 windows
-off-screen and needs an unlocked local session. Without switches it runs just
-the policy and lifecycle checks. SDK outputs and test reports go under
-`artifacts\build`; no published binaries or earlier hosts are required.
+Rebuild after editing the program or the samples: the scripts run the existing build.
+Add `-Configuration Release` to use the Release build. Node 22+ is for tests only.
 
-Use a short checkout path such as `C:\Projects\DesktopProjection` for lifecycle
-checks. WebView2 159 retained local storage across restart with 143- and
-180-character test profile paths, but lost it at 204 characters. If a restart
-reports missing profile data, check `profileDirectory` in the test report
-and rerun from a shorter path. These measurements are not a universal limit.
+`-WindowChecks` uses real WebView2 pages and the real attachment code on a separate
+Windows desktop that is never shown, with a stand-in for Explorer's desktop window. It
+does not touch your desktop, needs an unlocked local session and takes about two
+minutes. It does not prove that physical input, remote sessions or Explorer itself
+behave the same; see the [open checks](ClaudeProjects/desktop-projection/BACKLOG.md).
 
-Run the additional anchored checks with an ordinary application foreground,
-not with the desktop raised by Win+D. Both use experimental desktop anchoring,
-which can [stop on window-order changes](ClaudeProjects/desktop-projection/BACKLOG.md).
-
-```powershell
-.\scripts\Test-Controlled.ps1 -LifecycleSmoke -SpanSmoke
-```
+Use a short checkout path such as `C:\Projects\DesktopProjection`. WebView2 159 kept
+local storage across a restart with 143- and 180-character profile paths, but lost it
+at 204 characters. If a check reports lost page data, look at `profileDirectory` in its
+JSON report next to the checks program and rerun from a shorter path.

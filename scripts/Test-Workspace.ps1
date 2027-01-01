@@ -6,13 +6,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'artifacts\build'
-Import-Module (Join-Path $PSScriptRoot 'WorkspaceChecks.psm1') -Force
 
 $solution = Get-Content -LiteralPath (Join-Path $root 'DesktopProjection.sln') -Raw
 $projects = @([regex]::Matches($solution, '"([^"]+\.csproj)"') | ForEach-Object { $_.Groups[1].Value })
-$expected = @('prototypes\DesktopProjection.Controlled\DesktopProjection.Controlled.csproj',
-    'tests\DesktopProjection.Controlled.Checks\DesktopProjection.Controlled.Checks.csproj')
-if (Compare-Object $expected $projects) { throw 'Expected only the controlled host and its checks.' }
+$expected = @('src\DesktopProjection\DesktopProjection.csproj', 'tests\DesktopProjection.Checks\DesktopProjection.Checks.csproj')
+if (Compare-Object $expected $projects) { throw 'Expected only the program and its checks.' }
 foreach ($path in $projects) {
     $project = Get-Item -LiteralPath (Join-Path $root $path)
     $null = Get-Item -LiteralPath (Join-Path $project.DirectoryName 'packages.lock.json')
@@ -50,7 +48,7 @@ foreach ($item in Get-SourceItems $root) {
         if ($target.Contains('\')) { throw "Use forward slashes in Markdown links in $($item.Name): $target" }
         if ($target -match '^(#|[a-zA-Z][a-zA-Z0-9+.-]*:)') { continue }
         $path = [IO.Path]::GetFullPath((Join-Path $item.DirectoryName ($target -split '[?#]')[0]))
-        if (-not (Test-PathInDirectory $path $root) -or -not (Test-Path -LiteralPath $path)) {
+        if (-not $path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $path)) {
             throw "Broken or external local link in $($item.Name): $target"
         }
         if ($item.FullName -eq $catalog.FullName) { $listed += $path }

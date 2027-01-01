@@ -3,20 +3,17 @@
 (function () {
     const samples = Object.freeze({ key: "a", ime: "\u4e2d\u6587\u8f93\u5165\u6d4b\u8bd5" });
     const cases = Object.freeze([
-        { id: "click-count", label: "Button activations", counted: true, referenceCount: 1000, requirements: ["FR-03"], instructions: "Activate the count button the expected number of times. Check that no desktop icon or other app also acted." },
-        { id: "key-count", label: "A key presses", counted: true, referenceCount: 1000, requirements: ["FR-03", "FR-04"], instructions: "In the text field, press and release A without modifiers, repeats or IME." },
-        { id: "drag-release", label: "Drag outside pad", counted: true, referenceCount: 50, requirements: ["FR-05"], instructions: "Start in the pad, move outside it, then release or allow cancellation. This does not qualify cross-monitor input." },
-        { id: "wheel-directions", label: "Wheel directions", counted: false, referenceCount: null, requirements: ["FR-06"], instructions: "Scroll down, up, right and left in the scroll area. Both wheel input and actual scrolling must be observed." },
-        { id: "ime-commit", label: "IME commit", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Use an IME to compose and commit the displayed sample into the empty text field." },
-        { id: "ime-cancel", label: "IME cancel", counted: false, referenceCount: null, requirements: ["FR-04"], instructions: "Begin one composition in the empty text field, then cancel without committing. Finish with the field empty." }
-    ].map(value => Object.freeze({ ...value, requirements: Object.freeze(value.requirements) })));
+        { id: "click-count", label: "Button activations", counted: true, referenceCount: 1000, instructions: "Activate the count button the expected number of times. Check that no desktop icon or other app also acted." },
+        { id: "key-count", label: "A key presses", counted: true, referenceCount: 1000, instructions: "In the text field, press and release A without modifiers, repeats or IME." },
+        { id: "drag-release", label: "Drag outside pad", counted: true, referenceCount: 50, instructions: "Start in the pad, move outside it, then release or allow cancellation. This does not qualify cross-monitor input." },
+        { id: "wheel-directions", label: "Wheel directions", counted: false, referenceCount: null, instructions: "Scroll down, up, right and left in the scroll area. Both wheel input and actual scrolling must be observed." },
+        { id: "ime-commit", label: "IME commit", counted: false, referenceCount: null, instructions: "Use an IME to compose and commit the displayed sample into the empty text field." },
+        { id: "ime-cancel", label: "IME cancel", counted: false, referenceCount: null, instructions: "Begin one composition in the empty text field, then cancel without committing. Finish with the field empty." }
+    ].map(value => Object.freeze(value)));
     const contextValues = Object.freeze({
         session: Object.freeze(["Unspecified", "Local", "Remote"]),
-        backend: Object.freeze(["Unspecified", "Browser", "PreviewWindow", "DesktopOverlay", "WorkerWExperimental"]),
-        windowPolicy: Object.freeze(["Unspecified", "Ordinary", "DesktopCompanion", "DesktopAnchoredExperimental"]),
+        placement: Object.freeze(["Unspecified", "Browser", "Preview", "AboveIcons", "Mixed"]),
         layout: Object.freeze(["Unspecified", "SelectedDisplay", "SpanDisplays"]),
-        iconLayer: Object.freeze(["Unspecified", "AboveIcons", "BehindIcons", "PerDisplay"]),
-        interaction: Object.freeze(["Unspecified", "Focused", "Passive"]),
         device: Object.freeze(["Unspecified", "MouseKeyboard", "Touch", "Pen", "Synthetic"])
     });
     const clone = value => structuredClone(value);
@@ -260,8 +257,7 @@
                 }
             }
             const result = {
-                schemaVersion: 1, experiment: "E02A", trialId: current.id, caseId: current.caseId,
-                requirements: [...selected.requirements], state,
+                schemaVersion: 2, trialId: current.id, caseId: current.caseId, state,
                 startedAtMs: current.startedAtMs, finishedAtMs: now, elapsedMs: now - current.startedAtMs,
                 expectedActions: current.expectedActions, referenceActionCount: selected.referenceCount,
                 referenceCountReached: selected.referenceCount === null ? null :
@@ -299,7 +295,7 @@
         function cancel(now) { return complete("cancelled", now, {}, "", "OperatorCancelled"); }
         function snapshot() {
             return {
-                schemaVersion: 1, experiment: "E02A", historyLimit, discardedTrials,
+                schemaVersion: 2, historyLimit, discardedTrials,
                 current: current?.state === "running" ? {
                     trialId: current.id, caseId: current.caseId, state: current.state,
                     startedAtMs: current.startedAtMs, expectedActions: current.expectedActions,

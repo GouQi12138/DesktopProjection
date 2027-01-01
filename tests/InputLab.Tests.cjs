@@ -136,7 +136,7 @@ test("trial count matches remain separate from native qualification and referenc
     testCase.send("click", "click-target");
     const report = testCase.finish("", { actionsPerformedManually: true, externalTargetsUnaffected: true });
     assert.deepEqual(Object.keys(report), [
-        "schemaVersion", "experiment", "trialId", "caseId", "requirements", "state",
+        "schemaVersion", "trialId", "caseId", "state",
         "startedAtMs", "finishedAtMs", "elapsedMs", "expectedActions", "referenceActionCount",
         "referenceCountReached", "sampleId", "sampleMatches", "observed", "context",
         "eventEvidence", "operatorDeclarations", "comparison", "issues", "nativeQualification"

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DesktopProjection\DesktopProjection.csproj" />
+    <Content Include="..\..\samples\InputLab\*.html;..\..\samples\InputLab\*.js" LinkBase="Content\InputLab" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

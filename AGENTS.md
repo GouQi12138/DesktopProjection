@@ -3,8 +3,8 @@
 ## Mission and authority
 
 Build toward interactive projection of cooperative application content onto
-Windows 11 surfaces, beginning with the desktop. The project is currently in
-controlled-prototype iteration and E02 input qualification, not a finished universal host.
+Windows 11 surfaces, beginning with the desktop. The program shows one web page at a
+time; it is not a finished universal host.
 
 Read `ClaudeProjects\desktop-projection\SESSION-BOOTSTRAP.md` first, then the
 current `BACKLOG.md` and the root `README.md`. Archived
@@ -15,8 +15,8 @@ inventory. Every new/moved document needs a role and content summary there.
 
 ## Workspace boundaries
 
-- `prototypes\DesktopProjection.Controlled` is the only active .NET 10
-  experiment. Its input capabilities remain unqualified until the manual gates pass.
+- `src\DesktopProjection` is the program. Physical input on real displays is confirmed
+  only by the manual checks in `BACKLOG.md`.
 - Reusable offline content belongs in `samples`; checks belong in `tests`/`scripts`.
 - Research, plans, specs, scratch work, handoff, and experiment evidence stay in
   `ClaudeProjects\desktop-projection`. Do not scatter competing requirements
@@ -34,8 +34,8 @@ inventory. Every new/moved document needs a role and content summary there.
 
 1. Separate target attachment, content rendering, input ownership, session policy,
    display mapping, and diagnostics. No renderer-specific HWND discovery in core.
-2. Treat session kind, requested/effective backend, interaction state, and quality
-   policy independently. Local vs RDP is not a complete architecture.
+2. Placement decides both where the page appears and whether it receives input. Do not
+   add a separate input or window-policy switch. Treat session kind and displays independently.
 3. Prefer native input to an owned/focused HWND. Raw Input observation is not a
    replacement for focus, IME, pointer capture, or exclusive routing.
 4. A user action has one semantic owner. Never accept duplicate keystrokes or fix
@@ -72,8 +72,8 @@ desktop as a routine build/test step. Invasive research requires a separate
 approved VM-only experiment with rollback and a lawful provenance basis.
 
 Interactive tests require an approved session and independent stop control.
-No automatically launched desktop prototype, RDP session, recovery utility, or
-downloaded third-party executable. No routine logging/export of keystrokes, IME
+Do not automatically start a page on the user's desktop, an RDP session, a recovery
+utility or a downloaded third-party executable. No routine logging/export of keystrokes, IME
 text, clipboard data, page content, credentials, or token-bearing URLs.
 
 ## Validation and handoff
@@ -85,18 +85,18 @@ dotnet restore .\DesktopProjection.sln --locked-mode
 dotnet build .\DesktopProjection.sln --no-restore
 .\scripts\Test-Workspace.ps1
 node --test .\tests\InputLab.Tests.cjs
-.\scripts\Test-Controlled.ps1
+.\scripts\Test-Projection.ps1
 ```
 
 For an organized source-tree handoff, use `Test-Workspace.ps1 -RequireClean`.
 It permits only the designated centralized SDK output and rejects stray caches.
-Controlled `-RendererSmoke` checks use only off-screen windows and do not register
-global hotkeys or inject input. They are not permission to open a visible desktop
-surface or claim native/RDP/IME qualification.
+After changing windows, attachment or input, add `Test-Projection.ps1 -WindowChecks`.
+It runs on a hidden Windows desktop with a stand-in for Explorer. It is not permission
+to attach to the user's desktop, and not proof of physical, RDP or IME input.
 
 For documentation-only work, check local links/structure as applicable; no C#
-rebuild is needed. For input/backend work, also execute the specific manual
-experiment matrix. Record `pass`, `fail`, `not-run`, or `unsupported` honestly.
+rebuild is needed. For input or placement work, also do the matching manual check in
+`BACKLOG.md`. Record `pass`, `fail`, `not-run`, or `unsupported` honestly.
 
 At session end, update `SESSION-BOOTSTRAP.md` and `BACKLOG.md` with completed work,
 decisions, remaining gates, and reproducible commands. Save durable project facts
@@ -108,11 +108,5 @@ per-run history, repeated outcomes or transcripts. Retain only what is needed to
 resume safely, including process identity while an experiment is still running.
 Keep detailed runs in project evidence and link only what supports the current
 decision. Do not create competing session summaries.
-Window policy is independent of input:
-Ordinary remains default, and opt-in DesktopCompanion observations are not proof
-of real global Win+D or local/RDP qualification.
-The user's 2026-09-17 direction makes unresolved RDP Win+D residency non-blocking
-for current Ordinary/Focused input work. Compare the legacy APIs when useful,
-but do not automatically reintroduce its thread-input attachment/activation path.
 InputLab trial matches, trusted DOM flags, and operator declarations are evidence
 for review, not automatic native-input certification.

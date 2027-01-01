@@ -1,24 +1,24 @@
 # Offline InputLab
 
-Open `index.html` in a normal browser to inspect the fixture without touching the
-desktop hierarchy. The guarded prototype launcher uses this same file through a
-`file:` URI. No server, package installation, download, host bridge, or external
-resource is needed.
+A test page for mouse, keyboard, wheel and IME input. `scripts\Start-Projection.ps1`
+shows it by default; you can also open `index.html` in a normal browser. It needs no
+server, package installation, download, host bridge or external resource, and it is
+not part of the published program.
 
 The page supplies a countable activation button, pointer-capture area, two-axis
 scroll region, keyboard/IME field, focus observations, and a metadata-only report.
 It records all observed events rather than hiding suspected duplicates. Counters
 cover the entire run; only the latest 200 event records are retained.
 
-## E02A guided trials
+## Guided trials
 
-Use the controlled host with **Focused + Ordinary** for the input baseline; Win+D
-desktop residency is a separate, non-blocking compatibility investigation.
-Context selectors are **operator-declared**, not detected or verified by the page.
+Show the page in the preview window, above the icons or in Mixed placement. Behind
+the icons it receives no input. Context selectors are **operator-declared**, not
+detected or verified by the page.
 
 1. Choose a case and, where applicable, an action count. **Test context** offers
-   session, backend, window policy, layout, icon layer, interaction and device.
-   Unknowns can stay Unspecified. The lists open inline, including in PerDisplay.
+   session, placement, layout and device. Unknowns can stay Unspecified. The lists
+   are open on the page, because Mixed placement cannot show pop-up lists.
 2. Press **Start trial**. This clears the test text and resets the scroll region,
    not completed trial history. Existing held pointers must be released first.
 3. Perform the specified actions. Entered text remains only in the local field.
