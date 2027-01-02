@@ -181,7 +181,7 @@ Add `-Configuration Release` to use the Release build. Node 22+ is for tests onl
 Windows desktop that is never shown, with a stand-in for Explorer's desktop window. It
 does not touch your desktop, needs an unlocked local session and takes about two
 minutes. It does not prove that physical input, remote sessions or Explorer itself
-behave the same; see the [open checks](ClaudeProjects/desktop-projection/BACKLOG.md).
+behave the same; try those on the real desktop.
 
 To check **real** Task Manager on the hidden desktop, use an administrator
 terminal with two displays and run `DesktopProjection.Checks.exe --task-manager-smoke Native`

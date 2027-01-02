@@ -16,7 +16,6 @@ foreach ($path in $projects) {
     $null = Get-Item -LiteralPath (Join-Path $project.DirectoryName 'packages.lock.json')
 }
 
-$catalog = Get-Item -LiteralPath (Join-Path $root 'ClaudeProjects\desktop-projection\DOCS-INDEX.md')
 function Get-SourceItems([string]$Directory) {
     foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
         if ($item.FullName -eq $build -or $item.Name -eq '.git') { continue }
@@ -27,8 +26,7 @@ function Get-SourceItems([string]$Directory) {
     }
 }
 
-$documents = @()
-$listed = @()
+$documents = 0
 foreach ($item in Get-SourceItems $root) {
     if ($RequireClean -and ($item.Name -in @('bin', 'obj', 'publish', 'node_modules', '__pycache__', '.vs', '.pytest_cache', 'WebView2Data') -or
         $item.Extension -in @('.WebView2', '.log', '.suo', '.user', '.pyc') -or
@@ -41,7 +39,7 @@ foreach ($item in Get-SourceItems $root) {
         if ($errors.Count) { throw ($errors | Out-String) }
     }
     if ($item.Extension -ne '.md') { continue }
-    $documents += $item.FullName
+    $documents++
     $content = Get-Content -LiteralPath $item.FullName -Raw
     foreach ($link in [regex]::Matches($content, '\[[^\]]+\]\(([^)]+)\)')) {
         $target = $link.Groups[1].Value
@@ -51,8 +49,6 @@ foreach ($item in Get-SourceItems $root) {
         if (-not $path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $path)) {
             throw "Broken or external local link in $($item.Name): $target"
         }
-        if ($item.FullName -eq $catalog.FullName) { $listed += $path }
     }
 }
-if (Compare-Object $documents $listed) { throw 'Update the document catalog to cover each document exactly once.' }
-Write-Output "Verified $($projects.Count) projects, script syntax, $($documents.Count) documents and their local links."
+Write-Output "Verified $($projects.Count) projects, script syntax, $documents documents and their local links."
