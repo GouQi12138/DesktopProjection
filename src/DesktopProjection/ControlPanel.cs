@@ -8,8 +8,13 @@ internal sealed class ControlPanel : Form
 {
     private enum Destination { Preview, Desktop }
 
-    private static readonly string Profile = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProjectionNames.App, "WebView2");
+    private static readonly string DataFolder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProjectionNames.App);
+    private static readonly string Profile = Path.Combine(DataFolder, "WebView2");
+    internal static string SettingsPath => Path.Combine(DataFolder, Environment.IsPrivilegedProcess ? "last-task-manager.dat" : "last-projection.dat");
+    private readonly string? _settingsPath;
+    private LastProjection? _last;
+    private bool _trayHintShown, _wasRunning;
     private readonly TextBox _page = new(), _folder = new(), _region = new(), _hotkey = new();
     private readonly ComboBox _preset = Selector(), _destination = Selector(), _display = Selector();
     private readonly TableLayoutPanel _pageRow, _folderRow, _displayRow, _regionRow, _displayRows = Stack();
@@ -26,7 +31,8 @@ internal sealed class ControlPanel : Form
     private readonly Button _auto = new() { Text = "Auto", AutoSize = true };
     private readonly SessionObserver _observer;
     private readonly ProjectionSession _session;
-    private readonly NotifyIcon _tray;
+    internal NotifyIcon Tray { get; }
+    private readonly ToolStripItem _trayStart, _trayStop;
     private readonly List<PerDisplaySurface> _perDisplaySurfaces = [];
     private global::Windows.System.DispatcherQueueController? _compositionQueue;
     private bool _compositionShutdownStarted, _compositionShutdownComplete;
@@ -39,8 +45,12 @@ internal sealed class ControlPanel : Form
     private SessionSnapshot _environment;
     private IReadOnlyList<DisplayArea> _displays = [];
 
-    public ControlPanel(HostOptions options)
+    public ControlPanel(HostOptions options, string? settingsPath, bool restoreLast = false)
     {
+        _settingsPath = settingsPath;
+        Failure? warning = null;
+        if (settingsPath is not null) (_last, warning) = LastProjection.Load(settingsPath);
+        if (restoreLast && _last is not null) options = _last.Options();
         SuspendLayout();
         Text = $"{ProjectionNames.App} · Controls";
         AutoScaleDimensions = new SizeF(96, 96);
@@ -136,17 +146,37 @@ internal sealed class ControlPanel : Form
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open controls", null, (_, _) => ShowControls());
-        menu.Items.Add("Stop", null, (_, _) => _session.Suspend("TrayPause"));
+        _trayStart = menu.Items.Add(_last?.MenuLabel() ?? "Start last projection", null, async (_, _) => await StartSurfaceAsync(fromTray: true));
+        _trayStop = menu.Items.Add("Stop", null, (_, _) => _session.Suspend("TrayPause"));
         menu.Items.Add("Exit", null, (_, _) => Close());
-        _tray = new NotifyIcon
+        Tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application, Text = ProjectionNames.App,
-            ContextMenuStrip = menu, Visible = false,
+            Icon = Icon.ExtractIcon(typeof(ControlPanel).Assembly.Location, 0, smallIcon: true)
+                ?? throw new ConfigurationException(new("TrayIconUnavailable", "Could not load the DesktopProjection icon.")),
+            Text = ProjectionNames.App,
+            ContextMenuStrip = menu,
         };
-        _tray.DoubleClick += (_, _) => ShowControls();
+        Tray.DoubleClick += (_, _) => ShowControls();
+        Tray.BalloonTipClicked += (_, _) => ShowControls();
+        Resize += (_, _) =>
+        {
+            if (WindowState != FormWindowState.Minimized || !Tray.Visible) return;
+            Hide();
+            if (_trayHintShown) return;
+            _trayHintShown = true;
+            Notify("Controls minimized", "Look for DesktopProjection in the system tray or under the hidden icons arrow. Double-click to reopen.");
+        };
         _session.Select(options.Placement, options.Layout);
         RefreshEnvironment();
+        if (warning is not null) ShowNotice(warning);
         ResumeLayout(true);
+    }
+
+    private void Notify(string title, string text)
+    {
+        Tray.BalloonTipTitle = title;
+        Tray.BalloonTipText = text;
+        Tray.ShowBalloonTip(5000);
     }
 
     protected override void OnLoad(EventArgs args)
@@ -161,12 +191,19 @@ internal sealed class ControlPanel : Form
     protected override void OnShown(EventArgs args)
     {
         base.OnShown(args);
-        _tray.Visible = true;
+        Tray.Visible = true;
         RegisterHotkey();
     }
 
-    private void ShowControls()
+    internal void ShowControls(bool reopen = false)
     {
+        if (_closing || IsDisposed) return;
+        // A relaunch can recover the icon even if Explorer's restart broadcast never reached us.
+        if (reopen && Tray.Visible)
+        {
+            Tray.Visible = false;
+            Tray.Visible = true;
+        }
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
@@ -387,7 +424,7 @@ internal sealed class ControlPanel : Form
         else _session.Select(Placement.Preview, DisplayLayout.SelectedDisplay);
     }
 
-    private bool CanStart(out ProjectionRequest? request, out ContentSource? content, out string reason)
+    private bool CanStart(out ProjectionRequest? request, out ContentSource? content, out string reason, bool fromTray = false)
     {
         request = null;
         content = null;
@@ -405,7 +442,7 @@ internal sealed class ControlPanel : Form
             var region = !CustomRegion || _region.Text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)
                 ? null : HostOptions.ParseRegion(_region.Text);
             request = OnDesktop
-                ? _desktop with { Region = region, AttachmentApproved = _consent.Checked, Preset = Preset }
+                ? _desktop with { Region = region, AttachmentApproved = _consent.Checked || fromTray, Preset = Preset }
                 : new(Placement.Preview, DisplayLayout.SelectedDisplay, _preferredDisplay, region, false, Preset: Preset);
             var failure = ProjectionPolicy.Evaluate(request, _environment, _displays, SafetyReady).Failure;
             // Explain an invalid placement before asking for approval, without changing the real veto.
@@ -423,23 +460,44 @@ internal sealed class ControlPanel : Form
         }
     }
 
-    private async Task StartSurfaceAsync()
+    private async Task StartSurfaceAsync(bool fromTray = false)
     {
-        if (!CanStart(out var request, out var content, out _) || request is null) return;
+        if (_starting || _closing || Running) return;
+        if (!CanStart(out var request, out var content, out var reason, fromTray) || request is null)
+        {
+            if (fromTray)
+            {
+                _consent.Checked = false;
+                _readiness.Text = reason;
+                ShowControls();
+            }
+            return;
+        }
         _starting = true;
         try
         {
             _noticeLabel.Visible = false;
             _environment = SessionProbe.Read();
             var displays = ReadDisplays();
-            if (!_displays.SequenceEqual(displays))
+            var selection = LastProjection.Capture(request, content, _hotkey.Text, displays);
+            var changed = !_displays.SequenceEqual(displays);
+            if (changed) RefreshDisplays(displays);
+            // A tray click approves only the exact successful selection. Work areas are recalculated at Start.
+            if (fromTray ? _last?.Matches(selection) != true : changed)
             {
-                RefreshDisplays(displays);
-                _session.Fail(new("DisplayChanged", "Displays changed. Review the placement and confirm again."));
+                _consent.Checked = false;
+                _session.Fail(new("DisplayChanged", "Displays or settings changed. Review the projection and confirm again."));
                 return;
             }
             _content = content;
             await _session.StartAsync(request, _environment, displays, SafetyReady);
+            if (_session.Status.State == ProjectionState.Active)
+            {
+                _last = selection;
+                _trayStart.Text = selection.MenuLabel();
+                if (_settingsPath is not null && selection.Save(_settingsPath) is { } warning)
+                    ShowNotice(warning);
+            }
         }
         catch (ConfigurationException exception)
         {
@@ -449,6 +507,7 @@ internal sealed class ControlPanel : Form
         {
             _starting = false;
             if (!_closing) RefreshActions();
+            if (fromTray && _session.Status.Failure is not null) ShowControls();
         }
     }
 
@@ -456,6 +515,26 @@ internal sealed class ControlPanel : Form
     {
         Console.WriteLine(HostJson.Serialize(status));
         if (_closing) return;
+        var state = status.ResumeOnUnlock ? "Locked" : status.State switch
+        {
+            ProjectionState.Active => $"Active · {ProjectionNames.Label(Preset)}",
+            ProjectionState.Probing or ProjectionState.Attaching => "Starting",
+            _ => "Stopped",
+        };
+        Tray.Text = $"{ProjectionNames.App} · {state}";
+        if (_wasRunning && !Running && !Visible && Tray.Visible)
+        {
+            var reason = status.Failure?.Message ?? status.Reason switch
+            {
+                "DisplayOrSettingsChanged" => "Your displays or their working areas changed.",
+                "SystemSuspending" or "SystemResumed" => "Windows entered or resumed from sleep.",
+                "ShellLifecycleChanged" => "Windows Explorer restarted.",
+                "SessionChanged" or "SessionLocked" or "EnvironmentUnavailable" => "The Windows session or stop hotkey is no longer available.",
+                _ => null,
+            };
+            if (reason is not null) Notify("Projection stopped", reason);
+        }
+        _wasRunning = Running;
         _status.Text = JsonSerializer.Serialize(status, new JsonSerializerOptions(HostJson.Options) { WriteIndented = true });
         _summary.Text = status.Failure is { } failure ? $"{failure.Code}: {failure.Message}"
             : status.ResumeOnUnlock ? "Locked · The projection returns after unlock"
@@ -487,7 +566,8 @@ internal sealed class ControlPanel : Form
         var configurable = !_starting && !Running;
         _start.Enabled = CanStart(out _, out _, out var reason);
         _readiness.Text = reason;
-        _stop.Enabled = Running;
+        _stop.Enabled = _trayStop.Enabled = Running;
+        _trayStart.Enabled = configurable && _last is not null;
         _preset.Enabled = _destination.Enabled = configurable;
         _pageRow.Enabled = _folderRow.Enabled = configurable && !_environment.Elevated;
         _pageRow.Visible = Preset == ContentPreset.WebPage;
@@ -596,9 +676,10 @@ internal sealed class ControlPanel : Form
         finally
         {
             _observer.Dispose();
-            _tray.Visible = false;
-            _tray.ContextMenuStrip?.Dispose();
-            _tray.Dispose();
+            Tray.Visible = false;
+            Tray.ContextMenuStrip?.Dispose();
+            Tray.Icon?.Dispose();
+            Tray.Dispose();
         }
     }
 

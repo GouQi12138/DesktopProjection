@@ -53,15 +53,27 @@ dotnet build .\DesktopProjection.sln --no-restore
 .\scripts\Start-Projection.ps1
 ```
 
-The last command opens the controls with the [offline input page](samples/InputLab/README.md)
-selected. If you open `DesktopProjection.exe` directly, choose a preset or enter an
-address. Check the stop hotkey, approve desktop attachment if applicable, then press
-**Start**. Selecting a preset alone never starts a projection.
+The script preselects the [offline input page](samples/InputLab/README.md).
+Opening `DesktopProjection.exe` without arguments recalls your last successful
+projection, but does not start it. Check the stop hotkey, approve desktop
+attachment if applicable, then press **Start**.
 
 For **Task Manager**, exit the normal controls, right-click `DesktopProjection.exe`
 and choose **Run as administrator**. This selects Task Manager. Pick the displays,
 approve desktop attachment and press **Start**. The program never elevates itself.
 Only Task Manager is allowed in this mode. Reopen normally for web pages or folders.
+
+**Minimize** hides the controls in the system tray without stopping the projection.
+Look under the hidden icons arrow for the teal layers. Double-click the icon to
+reopen the controls, or right-click for **Start last projection**, **Stop** and
+**Exit**. The Start command shows the preset and display modes. Clicking it
+confirms that exact setup. If the source, settings or physical displays differ,
+review the controls instead. Closing the controls with **×** exits the program.
+
+Opening the program again without arguments restores the running panel at the
+same privilege level. Explicit options open a separate panel. Normal and
+administrator launches each remember one setup under `%LOCALAPPDATA%\DesktopProjection`,
+protected by your Windows account. Only a successful start replaces it.
 
 **Stop**, tray Stop and **Ctrl+Alt+Shift+P** close the projection on all its displays.
 Start opens it again. Locking Windows hides the projection. Unlocking restores the
@@ -108,7 +120,9 @@ an aligned column uses the common left and right edges. A single page can still
 have hidden portions at internal gaps or on staggered displays. Native views use
 their own display's entire working area.
 
-The program does not poll the taskbar or change its settings. Stop before changing
+The program does not poll the taskbar or change its settings. A change to a
+display or its working area stops the projection; an unrelated Windows setting
+does not. Stop before changing
 taskbar settings, then **Refresh**, review the display choices and start again.
 If Windows reserves no space for an auto-hidden taskbar, the working area can
 be the whole display. For `WebPage` only, `-Region '24,24,900,600'` specifies
@@ -134,7 +148,8 @@ notice. File Explorer is a native file browser, not a web page or a sandbox.
 
 ## When something stops
 
-The first line of the controls gives the reason. `SurfaceClosed` means that you closed
+If a projection stops unexpectedly while the controls are hidden, click the tray
+notification to reopen them. The first line gives the reason. `SurfaceClosed` means that you closed
 the preview window. `SurfaceWindowLost` means a projection window or its desktop
 was lost. All views in the projection close together. Press **Start** when the desktop is back.
 

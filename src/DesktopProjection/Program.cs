@@ -9,7 +9,7 @@ internal static class Program
     private const int StandardOutput = -11, StandardError = -12;
     private const string Help = $"""
         {ProjectionNames.App}
-        Opens the controls. Projection starts only after you press Start.
+        Opens the controls. With no arguments, recalls the last successful projection without starting it.
         --preset WebPage|GoogleEarth|FileExplorer|TaskManager    Default: WebPage. An administrator launch without arguments selects TaskManager.
         --source <https URL or local file>    For FileExplorer, use a local folder. Omit for GoogleEarth and TaskManager.
             TaskManager hosts Windows Task Manager and requires a manual administrator launch. Other presets require normal privileges.
@@ -49,8 +49,21 @@ internal static class Program
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             if (options.Describe) return Describe(options);
-            using var panel = new ControlPanel(options);
-            Application.Run(panel);
+            using var reopen = new EventWaitHandle(false, EventResetMode.AutoReset,
+                $"{ProjectionNames.App}.Show.{(Environment.IsPrivilegedProcess ? "Elevated" : "Standard")}",
+                new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = true }, out var first);
+            if (!first && args.Length == 0)
+            {
+                reopen.Set();
+                return 0;
+            }
+
+            using var panel = new ControlPanel(options, ControlPanel.SettingsPath, restoreLast: args.Length == 0);
+            var ui = SynchronizationContext.Current ?? throw new InvalidOperationException("Controls require a Windows message loop.");
+            var listener = ThreadPool.RegisterWaitForSingleObject(reopen, (_, _) => ui.Post(_ => panel.ShowControls(reopen: true), null),
+                null, Timeout.Infinite, executeOnlyOnce: false);
+            try { Application.Run(panel); }
+            finally { listener.Unregister(null); }
             return 0;
         }
         catch (ConfigurationException exception)

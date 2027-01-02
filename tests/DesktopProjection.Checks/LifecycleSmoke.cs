@@ -51,16 +51,27 @@ internal sealed class LifecycleSmoke(Placement placement, LifecycleCase scenario
         var observer = _observer = new SessionObserver();
         if (observer.RegistrationFailure is { } registrationFailure) throw new SurfaceException(registrationFailure);
         string? observed = null;
+        var current = Displays;
         observer.EnvironmentChanged += reason =>
         {
             observed = reason;
-            session.ChangeEnvironment(reason, Unlocked, Displays, true);
+            session.ChangeEnvironment(reason, Unlocked, current, true);
         };
         await surface.WebView.ExecuteScriptAsync("localStorage.setItem('lifecycle-probe', 'retained'); window.lockProbe = { retained: true }")
             .WaitAsync(TimeSpan.FromSeconds(5));
         var generation = session.Status.Generation;
         Notify(NativeMethods.WmPowerBroadcast, 10);
         Check.Equal(generation, session.Status.Generation, "A battery notification stopped the page");
+        if (scenario is LifecycleCase.DisplayChange or LifecycleCase.SettingsChange)
+        {
+            Notify(scenario == LifecycleCase.DisplayChange ? NativeMethods.WmDisplayChange : NativeMethods.WmSettingChange, 0);
+            Check.True(observed == "DisplayOrSettingsChanged" && session.Status.Generation == generation &&
+                session.Status.State == ProjectionState.Active && !surface.IsDisposed, "A notification without a display change stopped the page");
+            Checks.Add("UnchangedDisplaysKeepTheSamePage");
+            current = [scenario == LifecycleCase.SettingsChange
+                ? Displays[0] with { WorkingArea = new(0, 0, 1280, 820) }
+                : Displays[0] with { Bounds = new(0, 0, 1440, 900) }];
+        }
         if (scenario == LifecycleCase.SessionUnlock) session.Suspend("UserPause");
 
         var stopped = new TaskCompletionSource<ProjectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);

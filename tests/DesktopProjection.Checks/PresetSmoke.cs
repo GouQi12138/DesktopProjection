@@ -116,18 +116,79 @@ internal sealed class ExplorerSmoke() : Smoke("explorer")
         session.Dispose();
         Checks.Add("RestartsWithFreshViews");
 
+        var settings = Path.ChangeExtension(Profile, ".dat");
+        var secondary = Screen.AllScreens.FirstOrDefault(screen => !screen.Primary);
         using var controls = new PanelChecks.Controls(HostOptions.Parse(
-            ["--preset", "FileExplorer", "--source", Profile, "--hotkey", "Ctrl+Alt+Shift+J"]));
+            ["--preset", "FileExplorer", "--source", Profile, "--hotkey", "Ctrl+Alt+Shift+J"]), settings);
+        if (secondary is not null) controls.Mode(secondary).SelectedItem = DisplayMode.Background;
         controls.Consent.Checked = true;
         await Check.UntilAsync(() => controls.Start.Enabled, "File Explorer controls not ready");
         controls.Start.PerformClick();
         await Check.UntilAsync(() => controls.Shows("Active · File Explorer"), "File Explorer did not start from the panel");
-        var active = Application.OpenForms.OfType<ExplorerWindow>().Single();
+        var active = Application.OpenForms.OfType<ExplorerWindow>().Single(view => view.Enabled);
         await Check.UntilAsync(() => HasItems(active, 2), "Controls selected the wrong folder");
         await Check.UntilAsync(() => HasPaintedList(active), "The panel started a folder without a painted file list");
+        controls.Panel.WindowState = FormWindowState.Minimized;
+        Check.True(!controls.Panel.Visible && !controls.TrayAction("Start last projection").Enabled &&
+            controls.TrayAction("Stop").Enabled && active.Visible && HasItems(active, 2), "Minimizing interrupted the projection");
+        controls.TrayAction("Open controls").PerformClick();
         controls.Stop.PerformClick();
         Check.True(active.IsDisposed && !controls.Panel.IsDisposed && controls.Start.Enabled, "Stop did not return to the panel");
         Checks.Add("ControlsStartAndStopNativeView");
+        controls.Folder.Text = child;
+        controls.Panel.Close();
+
+        using var reopenedPanel = new PanelChecks.Controls(HostOptions.Parse([]), settings, restoreLast: true);
+        await Check.UntilAsync(() => reopenedPanel.Panel.Tray.Visible, "Tray unavailable after reopening");
+        Check.True(reopenedPanel.Folder.Text == Profile && !reopenedPanel.Consent.Checked && !reopenedPanel.Stop.Enabled &&
+            reopenedPanel.Shows("Registered: Ctrl+Alt+Shift+J") && reopenedPanel.Mode(Screen.PrimaryScreen!).SelectedItem is DisplayMode.Interactive &&
+            (secondary is null || reopenedPanel.Mode(secondary).SelectedItem is DisplayMode.Background),
+            "Reopening lost the successful selection, kept an edit, or started without a user action");
+        var command = reopenedPanel.TrayAction("Start last projection");
+        Check.True(command.Text!.Contains("File Explorer") && command.Text.Contains("interactive") &&
+            (secondary is null || command.Text.Contains("background")) && !command.Text.Contains(Profile), "Unclear or private tray label");
+        reopenedPanel.Folder.Text = child;
+        reopenedPanel.Panel.WindowState = FormWindowState.Minimized;
+        command.PerformClick();
+        Check.True(reopenedPanel.Panel.Visible && !reopenedPanel.Consent.Checked && !reopenedPanel.Stop.Enabled &&
+            reopenedPanel.Folder.Text == child, "Tray approved an edited selection or replaced it silently");
+        reopenedPanel.Folder.Text = Profile;
+        reopenedPanel.Panel.WindowState = FormWindowState.Minimized;
+        command.PerformClick();
+        await Check.UntilAsync(() => reopenedPanel.Shows("Active · File Explorer"), "Tray did not start the saved projection");
+        var restartedViews = Application.OpenForms.OfType<ExplorerWindow>().ToArray();
+        Check.Equal(secondary is null ? 1 : 2, restartedViews.Length, "Number of restored displays");
+        var restarted = restartedViews.Single(view => view.Enabled);
+        await Check.UntilAsync(() => HasItems(restarted, 2), "Tray opened the wrong folder");
+        var tray = reopenedPanel.Panel.Tray;
+        Check.True(!reopenedPanel.Panel.Visible && tray.Text.Contains("Active") && !tray.Text.Contains(Profile),
+            "Tray start unexpectedly opened the controls or reported the wrong state");
+        reopenedPanel.TrayAction("Stop").PerformClick();
+        Check.True(restarted.IsDisposed && !reopenedPanel.Panel.Visible && command.Enabled &&
+            tray.BalloonTipTitle == "Controls minimized" && tray.Text.Contains("Stopped"),
+            "Tray Stop did not release the projection or offer a restart");
+        command.PerformClick();
+        await Check.UntilAsync(() => reopenedPanel.Stop.Enabled && !command.Enabled && reopenedPanel.Shows("Active · File Explorer"), "Second tray start");
+        Check.True(TestNatives.DestroyWindow(Application.OpenForms.OfType<ExplorerWindow>().First().Handle), "Destroying a projected view");
+        await Check.UntilAsync(() => tray.BalloonTipTitle == "Projection stopped", "No tray notice after unexpected window loss");
+        Check.True(!tray.BalloonTipText.Contains(Profile), "Tray notice disclosed the folder");
+        reopenedPanel.TrayAction("Exit").PerformClick();
+        Check.True(reopenedPanel.Panel.IsDisposed, "Exiting from the tray kept the hidden panel alive");
+        Checks.Add("TrayKeepsTheProjectionAndRestartsTheLastSuccessAfterReopening");
+
+        using var explicitPanel = new PanelChecks.Controls(HostOptions.Parse(
+            ["--preset", "GoogleEarth", "--hotkey", "Ctrl+Alt+Shift+J"]), settings);
+        await Check.UntilAsync(() => explicitPanel.Panel.Tray.Visible, "Tray not ready");
+        Check.True(explicitPanel.Preset.SelectedItem is ContentPreset.GoogleEarth, "Saved settings overrode explicit options");
+        explicitPanel.Panel.Close();
+        Directory.Move(Profile, Profile + "-moved");
+        using var missing = new PanelChecks.Controls(HostOptions.Parse([]), settings, restoreLast: true);
+        await Check.UntilAsync(() => missing.Panel.Tray.Visible, "Tray unavailable for missing folder");
+        missing.Panel.WindowState = FormWindowState.Minimized;
+        missing.TrayAction("Start last projection").PerformClick();
+        Check.True(missing.Panel.Visible && !missing.Consent.Checked && missing.Shows("existing folder") &&
+            !Application.OpenForms.OfType<ExplorerWindow>().Any(), "Tray did not explain the missing folder");
+        Checks.Add("MissingFolderReopensControlsWithoutApprovingAnotherProjection");
     }
 
     private static bool HasItems(ExplorerWindow window, int expected) =>

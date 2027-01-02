@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>DesktopProjection.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

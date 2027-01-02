@@ -88,14 +88,26 @@ internal static class PanelChecks
         var output = Console.Out;
         using var written = new StringWriter();
         Console.SetOut(written);
+        var settings = Path.Combine(AppContext.BaseDirectory, $"{Guid.NewGuid():N}.dat");
         try
         {
-            using var controls = new Controls(HostOptions.Parse(["--source", PrivateAddress]));
-            Check.Equal(PrivateAddress, controls.Page.Text, "Address given on the command line");
+            var options = HostOptions.Parse(["--source", PrivateAddress, "--region", "20,30,500,400"]);
+            var saved = LastProjection.Capture(options.Request(false), ContentSource.Create(PrivateAddress),
+                options.Hotkey.Label, ControlPanel.ReadDisplays());
+            Check.True(saved.Save(settings) is null && !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(settings)).Contains("PRIVATE_"),
+                "The address was not saved privately");
+            using var controls = new Controls(HostOptions.Parse([]), settings, restoreLast: true);
+            Check.Equal(PrivateAddress, controls.Page.Text, "Address restored from the protected settings");
+            Check.Equal("20,30,500,400", controls.Region.Text, "Saved custom region");
             Check.True(controls.All.Where(control => control != controls.Page).All(control => !control.Text.Contains("PRIVATE_")) &&
+                !controls.TrayAction("Start last projection").Text!.Contains("PRIVATE_") &&
                 written.ToString() is { Length: > 0 } text && !text.Contains("PRIVATE_"), "The page address appears outside its own box");
+            File.WriteAllBytes(settings, [1, 2, 3]);
+            using var damaged = new Controls(HostOptions.Parse([]), settings, restoreLast: true);
+            Check.True(damaged.Page.Text.Length == 0 && damaged.Shows("LastProjectionUnavailable") &&
+                !damaged.TrayAction("Start last projection").Enabled, "Corrupt settings did not open the default controls");
         }
-        finally { Console.SetOut(output); }
+        finally { Console.SetOut(output); File.Delete(settings); }
     }
 
     private static void CheckReadiness()
@@ -142,13 +154,19 @@ internal static class PanelChecks
 
     private static void CheckRestore()
     {
-        using var controls = new Controls(HostOptions.Parse(["--preset", "GoogleEarth"]));
+        using var controls = new Controls(HostOptions.Parse(["--preset", "GoogleEarth", "--hotkey", "Ctrl+Alt+Shift+K"]));
+        Application.DoEvents();
         Point Position(Control control) => controls.Panel.PointToClient(control.PointToScreen(Point.Empty));
         var start = Position(controls.Start);
         var preset = Position(controls.Preset);
         var size = controls.Panel.Size;
         controls.Panel.WindowState = FormWindowState.Minimized;
-        controls.Panel.WindowState = FormWindowState.Normal;
+        Check.True(!controls.Panel.Visible && !NativeMethods.IsWindowVisible(controls.Panel.Handle) && controls.Panel.Tray.Visible,
+            "Minimize left the controls on the taskbar");
+        Check.True(!controls.TrayAction("Start last projection").Enabled && !controls.TrayAction("Stop").Enabled,
+            "An unused panel offered to start or stop a projection");
+        controls.TrayAction("Open controls").PerformClick();
+        Check.True(controls.Panel.Visible && controls.Panel.WindowState == FormWindowState.Normal, "Tray did not restore the controls");
         Check.Equal(start, Position(controls.Start), "Restoring the panel moved the actions");
         Check.Equal(preset, Position(controls.Preset), "Restoring the panel moved the preset picker");
         controls.Panel.Size = controls.Panel.MinimumSize;
@@ -172,9 +190,9 @@ internal static class PanelChecks
         private readonly TextBox _diagnostics;
         private readonly ComboBox _display;
 
-        public Controls(HostOptions options)
+        public Controls(HostOptions options, string? settingsPath = null, bool restoreLast = false)
         {
-            Panel = new ControlPanel(options);
+            Panel = new ControlPanel(options, settingsPath, restoreLast);
             Panel.Show();
             All = Descendants(Panel).ToArray();
             Destination = Named<ComboBox>("Show in");
@@ -191,6 +209,8 @@ internal static class PanelChecks
 
         private T Named<T>(string name) where T : Control => All.OfType<T>().Single(control => control.AccessibleName == name);
         public ComboBox Mode(Screen screen) => Named<ComboBox>(screen.DeviceName);
+        public ToolStripItem TrayAction(string text) => Panel.Tray.ContextMenuStrip!.Items.Cast<ToolStripItem>()
+            .Single(item => item.Text?.StartsWith(text, StringComparison.Ordinal) == true);
         public bool Shows(string text) => All.OfType<Label>().Any(label => label.Text.Contains(text, StringComparison.Ordinal));
 
         public void Verify(Placement placement, DisplayLayout layout)

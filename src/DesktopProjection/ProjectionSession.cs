@@ -22,6 +22,7 @@ internal sealed class ProjectionSession : IDisposable
     private long _generation;
     private bool _disposed;
     private bool _safetyReady;
+    private DisplayArea[] _displays = [];
     private (ProjectionPlan Plan, SessionSnapshot Session)? _lockResume;
     private ProjectionRequest _request = new(Placement.Preview, DisplayLayout.SelectedDisplay, null, null, false);
     private SessionSnapshot _session = new(0, SessionKind.Unknown, false, false);
@@ -45,6 +46,7 @@ internal sealed class ProjectionSession : IDisposable
         if (generation != _generation || _disposed) return;
         _request = request;
         _session = session;
+        _displays = displays.ToArray();
         _safetyReady = safetyReady;
         Publish(ProjectionState.Probing, "ValidatingRequest");
         if (generation != _generation || _disposed) return;
@@ -129,6 +131,9 @@ internal sealed class ProjectionSession : IDisposable
         IReadOnlyList<DisplayArea> displays, bool safetyReady)
     {
         if (_disposed) return;
+        // Windows also broadcasts unrelated preferences such as keyboard and theme changes.
+        if (reason == "DisplayOrSettingsChanged" && _session == environment && _safetyReady == safetyReady &&
+            _displays.Length == displays.Count && _displays.All(displays.Contains)) return;
         if (reason == "SessionLocked")
             PauseForLock(environment, safetyReady);
         else if (reason == "SessionUnlocked")

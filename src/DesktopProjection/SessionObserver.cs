@@ -86,7 +86,7 @@ internal sealed class SessionObserver : NativeWindow, IDisposable
             HotkeyLabel = null;
         }
         if (!NativeMethods.RegisterHotKey(Handle, StopId, hotkey.Modifiers, hotkey.Key))
-            return new("HotkeyUnavailable", "The stop hotkey is unavailable. Choose another Ctrl+Alt+[Shift+]letter combination.", Marshal.GetLastWin32Error());
+            return new("HotkeyUnavailable", "Another DesktopProjection in the system tray may be using this hotkey. Choose another Ctrl+Alt+[Shift+]letter combination.", Marshal.GetLastWin32Error());
         _hotkeyRegistered = true;
         HotkeyLabel = hotkey.Label;
         return RegistrationFailure;

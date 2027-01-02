@@ -233,6 +233,22 @@ internal static class PolicyChecks
                 session.ChangeEnvironment("SessionUnlocked", Local, ThreeDisplays[..2], true);
                 Check.Equal("DisplayUnavailable", session.Status.Failure?.Code, "A disconnected target was silently replaced");
             },
+            ["Tray approval follows the selection and physical screens, not the taskbar"] = Sync(() =>
+            {
+                var request = MixedRequest(["primary"]) with { Preset = ContentPreset.GoogleEarth };
+                LastProjection Capture(ProjectionRequest choice, DisplayArea[] displays) =>
+                    LastProjection.Capture(choice, null, "Ctrl+Alt+Shift+P", displays);
+                var display = ThreeDisplays[0];
+                var saved = Capture(request, ThreeDisplays);
+                var inset = display with { WorkingArea = display.Bounds };
+                Check.True(saved.Matches(Capture(request, [ThreeDisplays[2], inset, ThreeDisplays[1]])),
+                    "Changing only the work area or display order required new approval");
+                foreach (var changed in new[] { display with { Id = "other" }, display with { Primary = false },
+                    display with { Bounds = new(1, 240, 640, 480) }, display with { Bounds = new(0, 240, 800, 480) } })
+                    Check.True(!saved.Matches(Capture(request, [changed, .. ThreeDisplays[1..]])), "A different display was approved");
+                Check.True(!saved.Matches(Capture(request with { ForegroundDisplays = ["left"] }, ThreeDisplays)),
+                    "Tray approved different input ownership");
+            }),
             ["Policy translates negative display origins correctly"] = Sync(() =>
             {
                 var result = ProjectionPolicy.Evaluate(Request with { Region = new(10, 20, 320, 240) }, Local, Displays, true);

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace DesktopProjection;
 
@@ -137,6 +139,85 @@ internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, st
         if (values[0] < 0 || values[1] < 0 || values[2] < 320 || values[3] < 240)
             throw new ConfigurationException(new("InvalidRegion", "Use nonnegative offsets and a size of at least 320 by 240."));
         return new(values[0], values[1], values[2], values[3]);
+    }
+}
+
+internal sealed record LastProjection(ContentPreset Preset, string? Source, string StopHotkey, Region? Region,
+    bool Preview, LastProjection.ScreenChoice[] Screens)
+{
+    internal sealed record ScreenChoice(string Id, bool Primary, Rectangle Bounds, DisplayMode Mode);
+
+    public static LastProjection Capture(ProjectionRequest request, ContentSource? content, string hotkey, IReadOnlyList<DisplayArea> displays) =>
+        new(request.Preset, request.Preset == ContentPreset.GoogleEarth ? null : content?.Uri.OriginalString,
+            hotkey, request.Region, request.Placement == Placement.Preview,
+            displays.OrderBy(d => d.Id, StringComparer.Ordinal).Select(d => new ScreenChoice(d.Id, d.Primary, d.Bounds, request.ModeFor(d))).ToArray());
+
+    public bool Matches(LastProjection other) => Preset == other.Preset && Source == other.Source &&
+        StopHotkey == other.StopHotkey && Preview == other.Preview && Region == other.Region && Screens.SequenceEqual(other.Screens);
+
+    public string MenuLabel()
+    {
+        var targets = Screens.Where(d => d.Mode != DisplayMode.Off).Select(d =>
+            $"{d.Id[(d.Id.LastIndexOf('\\') + 1)..]} {(Preview ? "preview" : d.Mode == DisplayMode.Interactive ? "interactive" : "background")}");
+        return $"Start last projection: {ProjectionNames.Label(Preset)} ({string.Join(", ", targets)})";
+    }
+
+    public HostOptions Options()
+    {
+        var selection = ProjectionRequest.Desktop(Screens.Select(d => (d.Id, d.Mode)));
+        return new(Preview ? Placement.Preview : selection.Placement, selection.Layout, selection.DisplayId,
+            Region, Source, Hotkey.Parse(StopHotkey), false, false, selection.ForegroundDisplays, selection.TargetDisplays, Preset);
+    }
+
+    public static (LastProjection? Last, Failure? Failure) Load(string path)
+    {
+        try
+        {
+            var data = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+            var saved = JsonSerializer.Deserialize<LastProjection>(data, HostJson.Options);
+            if (saved is not { StopHotkey.Length: > 0, Screens.Length: > 0 } || !Enum.IsDefined(saved.Preset) ||
+                (saved.Preset == ContentPreset.TaskManager) != Environment.IsPrivilegedProcess ||
+                (saved.Preset is ContentPreset.WebPage or ContentPreset.FileExplorer) != !string.IsNullOrWhiteSpace(saved.Source) ||
+                saved.Screens.Any(d => d is null || string.IsNullOrWhiteSpace(d.Id) || !Enum.IsDefined(d.Mode)) ||
+                saved.Screens.DistinctBy(d => d.Id).Count() != saved.Screens.Length ||
+                saved.Screens.All(d => d.Mode == DisplayMode.Off) ||
+                (saved.Preview || saved.Region is not null) && saved.Screens.Count(d => d.Mode != DisplayMode.Off) != 1 ||
+                saved.Preview && saved.Screens.Any(d => d.Mode == DisplayMode.Background) ||
+                saved.Region is not null && (saved.Preset != ContentPreset.WebPage ||
+                    saved.Region is { X: < 0 } or { Y: < 0 } or { Width: < 320 } or { Height: < 240 }))
+                throw new JsonException();
+            _ = Hotkey.Parse(saved.StopHotkey);
+            return (saved, null);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or JsonException or ConfigurationException)
+        {
+            return (null, new("LastProjectionUnavailable", "Could not read the last projection. Choose the settings again.", error.HResult));
+        }
+    }
+
+    public Failure? Save(string path)
+    {
+        try
+        {
+            var data = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this, HostJson.Options), null, DataProtectionScope.CurrentUser);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temporary = path + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllBytes(temporary, data);
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally { File.Delete(temporary); }
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            return new("LastProjectionNotSaved", "The projection is running, but its settings could not be saved.", error.HResult);
+        }
     }
 }
 
