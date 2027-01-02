@@ -4,11 +4,14 @@ internal static class Program
 {
     private const string Usage = """
         --unit       Policy, layout and session checks without windows. This is the default.
-        --windows    All window checks. They run on a separate Windows desktop that is never shown, with a stand-in for
+        --windows    Offline window checks. They run on a separate Windows desktop that is never shown, with a stand-in for
                      Explorer's desktop window. To run one of them:
         --panel-smoke
         --renderer-smoke Preview|AboveIcons|BehindIcons [SpanDisplays]
         --per-display-smoke
+        --explorer-smoke
+        --task-manager-smoke [Native]    Default: test windows. Native requires an administrator and opens Windows Task Manager.
+        --earth-smoke [Mixed]   Separate online check: opens Google Earth in a fresh test profile.
         --lifecycle-smoke Preview|AboveIcons|BehindIcons <case>
         """;
 
@@ -21,6 +24,12 @@ internal static class Program
             return 0;
         }
         if (args is ["--windows"]) return RunAllWindowChecks();
+        if (args is ["--process-fixture"] or ["--process-fixture", "exit"])
+        {
+            IsolatedDesktop.Require();
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            return args.Length == 1 ? IsolatedDesktop.RunTaskManagerFixture() : 0;
+        }
         var standIn = args is ["--stand-in-desktop"];
         var isolated = args is ["--isolated", ..];
         var run = standIn ? IsolatedDesktop.RunStandIn : Parse(isolated ? args[1..] : args);
@@ -48,6 +57,11 @@ internal static class Program
     {
         ["--panel-smoke"] => PanelChecks.Run,
         ["--per-display-smoke"] => () => RunSmoke(new PerDisplaySmoke()),
+        ["--explorer-smoke"] => () => RunSmoke(new ExplorerSmoke()),
+        ["--task-manager-smoke"] => () => RunSmoke(new TaskManagerSmoke(false)),
+        ["--task-manager-smoke", "Native"] => () => RunSmoke(new TaskManagerSmoke(true)),
+        ["--earth-smoke"] => () => RunSmoke(new EarthSmoke(false)),
+        ["--earth-smoke", "Mixed"] => () => RunSmoke(new EarthSmoke(true)),
         ["--renderer-smoke", var name] when SinglePage(name) is { } placement =>
             () => RunSmoke(new RendererSmoke(placement, DisplayLayout.SelectedDisplay)),
         ["--renderer-smoke", var name, "SpanDisplays"] when SinglePage(name) is { } placement and not Placement.Preview =>
@@ -75,6 +89,8 @@ internal static class Program
             .. placements.Select(placement => new[] { "--renderer-smoke", placement.ToString() }),
             .. placements[1..].Select(placement => new[] { "--renderer-smoke", placement.ToString(), "SpanDisplays" }),
             ["--per-display-smoke"],
+            ["--explorer-smoke"],
+            ["--task-manager-smoke"],
             .. placements.SelectMany(placement => Enum.GetValues<LifecycleCase>().Where(scenario => LifecycleSmoke.Supports(placement, scenario))
                 .Select(scenario => new[] { "--lifecycle-smoke", placement.ToString(), scenario.ToString() })),
         ];

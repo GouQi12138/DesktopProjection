@@ -6,7 +6,7 @@ namespace DesktopProjection;
 
 // Two windows attached to the desktop show one composition scene: the source window above the icons receives input, and a
 // disabled copy lies between the icons and the wallpaper. Window masks give each display to one of them.
-internal sealed class PerDisplayLayers(WebViewSurface source, PerDisplayLayout layout) : IDisposable
+internal sealed class PerDisplayLayers(ProjectionWindow source, PerDisplayLayout layout) : IDisposable
 {
     private readonly Stack<IDisposable> _visuals = new();
     private BackgroundWindow? _background;

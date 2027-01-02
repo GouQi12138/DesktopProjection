@@ -39,14 +39,16 @@ internal sealed class DesktopParentAttachment(IntPtr window)
         _parentThread = NativeMethods.GetWindowThreadProcessId(_parent, out _parentProcess);
         if (_parentThread == 0 || _parentProcess == 0)
             throw new SurfaceException(new("DesktopParentUnavailable", "The desktop process identity is unavailable."));
-        _originalStyle = ReadStyle();
+        _originalStyle = ReadStyle(window);
         _originalBounds = ReadBounds();
         _expectedBounds = screenBounds;
         _saved = true;
         if (NativeMethods.SendMessageTimeoutW(_parent, 0x0129, IntPtr.Zero, IntPtr.Zero, 0x22, 1000, out var uiState) == IntPtr.Zero)
             throw NativeFailure("DesktopUiStateUnavailable", "Read desktop UI state");
-        SetStyle((_originalStyle & ~PopupStyle) | ChildStyle);
-        Reparent(_parent);
+        CheckOwned();
+        SetStyle(window, -16, (_originalStyle & ~PopupStyle) | ChildStyle);
+        CheckOwned();
+        Reparent(window, _parent);
         SendMessageW(window, 0x0128, new IntPtr(2 | (7 << 16)), IntPtr.Zero);
         SendMessageW(window, 0x0128, new IntPtr(1 | ((uiState.ToInt32() & 7) << 16)), IntPtr.Zero);
         var origin = new Point(screenBounds.X, screenBounds.Y);
@@ -57,14 +59,17 @@ internal sealed class DesktopParentAttachment(IntPtr window)
         Verify();
     }
 
+    private bool HasOriginalDesktop => _parent == NativeMethods.GetShellWindow() &&
+        NativeMethods.GetWindowThreadProcessId(_parent, out var process) == _parentThread && process == _parentProcess;
+
     public void Verify()
     {
+        if (!HasOriginalDesktop)
+            throw new SurfaceException(new("SurfaceWindowLost", "The desktop window was lost. Start again when the desktop is back."));
         CheckOwned();
-        if (_parent != NativeMethods.GetShellWindow() ||
-            NativeMethods.GetWindowThreadProcessId(_parent, out var process) != _parentThread || process != _parentProcess ||
-            NativeMethods.GetAncestor(window, 1) != _parent)
+        if (NativeMethods.GetAncestor(window, 1) != _parent)
             throw new SurfaceException(new("DesktopParentChanged", "The desktop parent or attachment identity changed."));
-        if ((ReadStyle() & (PopupStyle | ChildStyle)) != ChildStyle ||
+        if ((ReadStyle(window) & (PopupStyle | ChildStyle)) != ChildStyle ||
             !AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), GetWindowDpiAwarenessContext(_parent)))
             throw new SurfaceException(new("DesktopParentStateInvalid", "The attached window's style or DPI awareness changed."));
         if (ReadBounds() != _expectedBounds)
@@ -76,15 +81,19 @@ internal sealed class DesktopParentAttachment(IntPtr window)
         if (!_saved) return null;
         try
         {
-            if (NativeMethods.IsWindow(window))
+            // Explorer can exit before WM_NCDESTROY reaches every child. Those windows
+            // are being discarded, not detached from a live parent for restoration.
+            if (HasOriginalDesktop && NativeMethods.IsWindow(window))
             {
                 CheckOwned();
                 NativeMethods.ShowWindow(window, 0);
-                Reparent(IntPtr.Zero);
-                SetStyle(_originalStyle);
+                CheckOwned();
+                Reparent(window, IntPtr.Zero);
+                CheckOwned();
+                SetStyle(window, -16, _originalStyle);
                 Position(_originalBounds.X, _originalBounds.Y, _originalBounds.Width, _originalBounds.Height,
                     0x0004 | 0x0010 | 0x0020 | 0x0200);
-                if (NativeMethods.GetAncestor(window, 1) != NativeMethods.GetDesktopWindow() || ReadStyle() != _originalStyle ||
+                if (NativeMethods.GetAncestor(window, 1) != NativeMethods.GetDesktopWindow() || ReadStyle(window) != _originalStyle ||
                     NativeMethods.GetWindow(window, 4) != IntPtr.Zero || ReadBounds() != _originalBounds)
                     throw new SurfaceException(new("DesktopParentRollbackFailed", "The original owned-window state was not restored."));
             }
@@ -101,11 +110,11 @@ internal sealed class DesktopParentAttachment(IntPtr window)
             throw new SurfaceException(new("DesktopParentOwnershipInvalid", "Only a live window owned by this host may be attached."));
     }
 
-    private int ReadStyle()
+    private static int ReadStyle(IntPtr target, int index = -16)
     {
-        var style = NativeMethods.GetWindowLongW(window, -16);
+        var style = NativeMethods.GetWindowLongW(target, index);
         if (style == 0 && Marshal.GetLastWin32Error() != 0)
-            throw NativeFailure("DesktopParentQueryFailed", "Read owned window style");
+            throw NativeFailure("DesktopParentQueryFailed", "Read window style");
         return style;
     }
 
@@ -115,20 +124,34 @@ internal sealed class DesktopParentAttachment(IntPtr window)
         return rect.ToRectangle();
     }
 
-    private void SetStyle(int value)
+    internal static void EmbedTaskManager(IntPtr view, int processId, IntPtr host)
     {
-        CheckOwned();
-        Marshal.SetLastSystemError(0);
-        if (SetWindowLongPtrW(window, -16, new IntPtr(value)) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
-            throw NativeFailure("DesktopParentStyleFailed", "Set owned window style");
+        if (NativeMethods.GetWindowThreadProcessId(view, out var owner) == 0 || owner != processId ||
+            NativeMethods.GetWindowThreadProcessId(host, out var hostOwner) == 0 || hostOwner != Environment.ProcessId)
+            throw new SurfaceException(new("TaskManagerWindowLost", "The new Task Manager window is no longer available."));
+        const int frame = PopupStyle | 0x00CF0000, clipChildren = 0x02000000;
+        // A visible popup can keep a transparent surface after the move. Enable layering
+        // while hidden and top-level, then initialize opacity in the final parent.
+        NativeMethods.ShowWindow(view, 0);
+        SetStyle(view, -20, ReadStyle(view, -20) | NativeMethods.WsExLayered);
+        SetStyle(view, -16, (ReadStyle(view) & ~frame) | ChildStyle | clipChildren);
+        Reparent(view, host);
+        if (!NativeMethods.SetLayeredWindowAttributes(view, 0, 255, 2))
+            throw NativeFailure("TaskManagerLayerFailed", "Initialize the Task Manager layer");
     }
 
-    private void Reparent(IntPtr parent)
+    private static void SetStyle(IntPtr target, int index, int value)
     {
-        CheckOwned();
         Marshal.SetLastSystemError(0);
-        if (SetParent(window, parent) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
-            throw NativeFailure("DesktopParentOperationFailed", "Set owned window parent");
+        if (SetWindowLongPtrW(target, index, new IntPtr(value)) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
+            throw NativeFailure("DesktopParentStyleFailed", "Set window style");
+    }
+
+    private static void Reparent(IntPtr target, IntPtr parent)
+    {
+        Marshal.SetLastSystemError(0);
+        if (SetParent(target, parent) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
+            throw NativeFailure("DesktopParentOperationFailed", "Set window parent");
     }
 
     private void Position(int x, int y, int width, int height, uint flags)

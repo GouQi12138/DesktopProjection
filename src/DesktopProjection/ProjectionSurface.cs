@@ -5,12 +5,46 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace DesktopProjection;
 
-// Shows one page in its own window: a regular preview, or a window attached to the desktop above or behind the icons.
-internal sealed class ProjectionSurface : WebViewSurface
+internal sealed class ProjectionSurface : DesktopWindow
+{
+    private readonly string _profile;
+    private readonly WebViewContent _page;
+    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
+
+    public override string? RuntimeVersion => _page.RuntimeVersion;
+    internal uint? BrowserProcessId => _page.BrowserProcessId;
+    internal CoreWebView2 WebView => _webView.CoreWebView2
+        ?? throw new InvalidOperationException("The renderer is not initialized.");
+
+    public ProjectionSurface(ProjectionPlan plan, ContentSource content, string profile) : base(plan)
+    {
+        _profile = profile;
+        _page = new(content);
+        Controls.Add(_webView);
+    }
+
+    protected override async Task LoadViewAsync(CancellationToken cancellationToken)
+    {
+        _ = _webView.Handle;
+        var environment = await CoreWebView2Environment.CreateAsync(null, _profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        await _webView.EnsureCoreWebView2Async(environment);
+        cancellationToken.ThrowIfCancellationRequested();
+        _webView.AllowExternalDrop = false;
+        await _page.LoadAsync(WebView, Navigation, NotifyContent, ReportFailure, cancellationToken);
+    }
+
+    protected override void ReleaseView()
+    {
+        try { _webView.Dispose(); }
+        catch (InvalidOperationException) when (!_webView.IsHandleCreated) { } // The browser closed the page when its window was lost.
+    }
+}
+
+// Only our own window attaches to the desktop.
+internal abstract class DesktopWindow : ProjectionWindow
 {
     private readonly ProjectionPlan _plan;
-    private readonly string _profile;
-    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
     private DesktopParentAttachment? _attachment;
     private DesktopWallpaperLayer? _wallpaper;
     private DesktopObserver? _observer;
@@ -18,18 +52,20 @@ internal sealed class ProjectionSurface : WebViewSurface
     private bool _verificationQueued;
     private IntPtr _taskbarPolicyWindow;
 
-    internal CoreWebView2 WebView => _webView.CoreWebView2
-        ?? throw new InvalidOperationException("The renderer is not initialized.");
+    // Native controls need their own GDI surface above the icons, without the passive input flags.
+    private bool NeedsLayer => _plan.Placement == Placement.BehindIcons ||
+        _plan is { Placement: Placement.AboveIcons, Preset: ContentPreset.FileExplorer or ContentPreset.TaskManager };
 
-    public ProjectionSurface(ProjectionPlan plan, ContentSource content, string profile) : base(content)
+    protected abstract Task LoadViewAsync(CancellationToken cancellationToken);
+    protected abstract void ReleaseView();
+
+    protected DesktopWindow(ProjectionPlan plan)
     {
         _plan = plan;
-        _profile = profile;
         Text = $"{ProjectionNames.App} · {ProjectionNames.Label(plan.Placement)}";
         FormBorderStyle = plan.Placement == Placement.Preview ? FormBorderStyle.FixedSingle : FormBorderStyle.None;
         BackColor = Color.White;
         Bounds = plan.Bounds;
-        Controls.Add(_webView);
     }
 
     protected override CreateParams CreateParams
@@ -42,6 +78,7 @@ internal sealed class ProjectionSurface : WebViewSurface
             // A tool window has no taskbar button. ShowInTaskbar would hide the button by adding an owner window.
             parameters.ExStyle = (parameters.ExStyle & ~NativeMethods.WsExAppWindow) | NativeMethods.WsExToolWindow;
             if (_plan.Placement == Placement.BehindIcons) parameters.ExStyle |= NativeMethods.WsExPassive;
+            else if (NeedsLayer) parameters.ExStyle |= NativeMethods.WsExLayered;
             return parameters;
         }
     }
@@ -49,15 +86,17 @@ internal sealed class ProjectionSurface : WebViewSurface
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
-        if (_plan is not { Layout: DisplayLayout.SpanDisplays }) return;
+        if (_plan is null || _plan.Placement == Placement.Preview ||
+            _plan.Layout == DisplayLayout.SelectedDisplay && _plan.Bounds != _plan.Displays[0].Bounds) return;
         // Exclude this desktop-sized HWND from the Shell's fullscreen heuristic before showing it.
         if (!NativeMethods.SetPropW(Handle, NativeMethods.NonRudeProperty, new IntPtr(1)))
-            throw new SurfaceException(new("TaskbarPolicyFailed", "The span window could not opt out of fullscreen detection.", Marshal.GetLastWin32Error()));
+            throw new SurfaceException(new("TaskbarPolicyFailed", "The projection window could not opt out of fullscreen detection.", Marshal.GetLastWin32Error()));
         _taskbarPolicyWindow = Handle;
-        WindowMask.Apply(Handle, _plan.Displays.Select(display => display.WorkingArea with
+        if (_plan.Layout != DisplayLayout.SpanDisplays) return;
+        WindowMask.Apply(Handle, _plan.Displays.Select(_plan.Coverage).Select(area => area with
         {
-            X = display.WorkingArea.X - _plan.Bounds.X,
-            Y = display.WorkingArea.Y - _plan.Bounds.Y,
+            X = area.X - _plan.Bounds.X,
+            Y = area.Y - _plan.Bounds.Y,
         }));
     }
 
@@ -67,21 +106,13 @@ internal sealed class ProjectionSurface : WebViewSurface
         {
             cancellationToken.ThrowIfCancellationRequested();
             _ = Handle;
-            _ = _webView.Handle;
             if (_plan.Placement == Placement.BehindIcons)
             {
                 Enabled = false;
                 _wallpaper = DesktopWallpaperLayer.Prepare();
-                if (!NativeMethods.SetLayeredWindowAttributes(Handle, 0, 255, 2))
-                    throw new SurfaceException(new("PassiveStyleFailed", "The passive window style could not be initialized.", Marshal.GetLastWin32Error()));
             }
 
-            var environment = await CoreWebView2Environment.CreateAsync(null, _profile);
-            cancellationToken.ThrowIfCancellationRequested();
-            await _webView.EnsureCoreWebView2Async(environment);
-            cancellationToken.ThrowIfCancellationRequested();
-            _webView.AllowExternalDrop = false;
-            await LoadContentAsync(WebView, cancellationToken);
+            await LoadViewAsync(cancellationToken);
         }
         catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested || Releasing)
         {
@@ -93,7 +124,7 @@ internal sealed class ProjectionSurface : WebViewSurface
         }
         catch (COMException exception)
         {
-            throw new SurfaceException(new("RendererInitializationFailed", "WebView2 initialization failed.", exception.HResult));
+            throw new SurfaceException(new("RendererInitializationFailed", "The view could not be initialized.", exception.HResult));
         }
         catch (InvalidOperationException exception)
         {
@@ -122,6 +153,9 @@ internal sealed class ProjectionSurface : WebViewSurface
             {
                 _attachment = new DesktopParentAttachment(Handle);
                 _attachment.Attach(_plan.Bounds);
+                // Initializing the layer before SetParent leaves its pixels transparent in the desktop composite.
+                if (NeedsLayer && !NativeMethods.SetLayeredWindowAttributes(Handle, 0, 255, 2))
+                    throw new SurfaceException(new("LayerInitializationFailed", "Windows could not initialize the projection's drawing surface.", Marshal.GetLastWin32Error()));
                 _wallpaper?.Place(Handle);
             }
             else VerifyAttachment();
@@ -213,7 +247,7 @@ internal sealed class ProjectionSurface : WebViewSurface
         {
             _taskbarPolicyWindow = IntPtr.Zero;
             if (NativeMethods.RemovePropW(message.HWnd, NativeMethods.NonRudeProperty) != new IntPtr(1))
-                HostJson.WriteFailure(new("TaskbarPolicyCleanupFailed", "The span fullscreen-detection opt-out could not be removed.", Marshal.GetLastWin32Error()));
+                HostJson.WriteFailure(new("TaskbarPolicyCleanupFailed", "The fullscreen-detection opt-out could not be removed.", Marshal.GetLastWin32Error()));
         }
         base.WndProc(ref message);
         if (!_shown || Releasing) return;
@@ -231,8 +265,7 @@ internal sealed class ProjectionSurface : WebViewSurface
         {
             BeginRelease();
             Detach();
-            try { _webView.Dispose(); }
-            catch (InvalidOperationException) when (!_webView.IsHandleCreated) { } // The browser closed the page when its window was lost.
+            ReleaseView();
         }
         base.Dispose(disposing);
     }

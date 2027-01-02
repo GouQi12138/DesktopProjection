@@ -32,14 +32,19 @@ internal sealed record Hotkey(uint Modifiers, uint Key, string Label)
 }
 
 internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, string? DisplayId, Region? Region,
-    string? Source, Hotkey Hotkey, bool Describe, bool Help, IReadOnlyList<string>? ForegroundDisplays = null)
+    string? Source, Hotkey Hotkey, bool Describe, bool Help, IReadOnlyList<string>? ForegroundDisplays = null,
+    IReadOnlyList<string>? TargetDisplays = null, ContentPreset Preset = ContentPreset.WebPage)
 {
+    public ProjectionRequest Request(bool approved) =>
+        new(Placement, Layout, DisplayId, Region, approved, ForegroundDisplays, TargetDisplays, Preset);
+
     public static HostOptions Parse(string[] args)
     {
         var placement = Placement.Preview;
+        var preset = ContentPreset.WebPage;
         DisplayLayout? layout = null;
         string? display = null, source = null;
-        string[]? foreground = null;
+        string[]? foreground = null, targets = null;
         Region? region = null;
         var hotkey = Hotkey.Parse("Ctrl+Alt+Shift+P");
         bool describe = false, help = false;
@@ -51,13 +56,16 @@ internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, st
                 throw new ConfigurationException(new("DuplicateOption", "Each command-line option may be supplied only once."));
             if (option == "--help") { help = true; continue; }
             if (option == "--describe") { describe = true; continue; }
-            if (option is not ("--placement" or "--layout" or "--foreground-monitors" or "--monitor" or "--region" or "--source" or "--hotkey"))
+            if (option is not ("--preset" or "--placement" or "--layout" or "--foreground-monitors" or "--monitor" or "--region" or "--source" or "--hotkey"))
                 throw new ConfigurationException(new("UnknownOption", "Unknown command-line option. Use --help for supported options."));
             if (++i >= args.Length)
                 throw new ConfigurationException(new("MissingOptionValue", "A command-line option is missing its value."));
             var value = args[i];
             switch (option)
             {
+                case "--preset":
+                    preset = ParseEnum<ContentPreset>(value, "InvalidPreset");
+                    break;
                 case "--placement":
                     placement = ParseEnum<Placement>(value, "InvalidPlacement");
                     break;
@@ -65,19 +73,28 @@ internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, st
                     layout = ParseEnum<DisplayLayout>(value, "InvalidLayout");
                     break;
                 case "--foreground-monitors":
-                    foreground = value.Split(',', StringSplitOptions.TrimEntries);
-                    if (foreground.Any(string.IsNullOrEmpty) || foreground.Distinct(StringComparer.Ordinal).Count() != foreground.Length)
-                        throw new ConfigurationException(new("InvalidForegroundMonitors", "Supply distinct current display device names separated by commas."));
+                    foreground = ParseDisplays(value, "InvalidForegroundMonitors");
                     break;
                 case "--monitor":
-                    if (string.IsNullOrWhiteSpace(value))
-                        throw new ConfigurationException(new("InvalidMonitor", "Supply a current display device name."));
-                    display = value;
+                    var ids = ParseDisplays(value, "InvalidMonitor");
+                    if (ids.Length == 1) display = ids[0];
+                    else targets = ids;
                     break;
                 case "--region": region = ParseRegion(value); break;
                 case "--source": source = value; break;
                 case "--hotkey": hotkey = Hotkey.Parse(value); break;
             }
+        }
+        if (preset is ContentPreset.GoogleEarth or ContentPreset.TaskManager && source is not null)
+            throw new ConfigurationException(new("PresetSourceConflict", $"Omit --source for {ProjectionNames.Label(preset)}."));
+        if (preset != ContentPreset.WebPage && region is not null)
+            throw new ConfigurationException(new("PresetRegionConflict", "Only a custom web page accepts a region."));
+        if (preset != ContentPreset.WebPage && !seen.Contains("--placement")) placement = Placement.AboveIcons;
+        if (targets is not null)
+        {
+            if (layout == DisplayLayout.SelectedDisplay)
+                throw new ConfigurationException(new("SpanSelectionConflict", "Multiple displays require SpanDisplays."));
+            layout = DisplayLayout.SpanDisplays;
         }
         if (ProjectionPolicy.RequiredLayout(placement) is { } required)
         {
@@ -86,10 +103,18 @@ internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, st
             layout = required;
         }
         if (layout == DisplayLayout.SpanDisplays && (display is not null || region is not null))
-            throw new ConfigurationException(new("SpanSelectionConflict", "SpanDisplays uses all current displays; omit --monitor and --region."));
+            throw new ConfigurationException(new("SpanSelectionConflict", "A span cannot also specify a single display or region."));
         if (foreground is not null && placement != Placement.Mixed)
             throw new ConfigurationException(new("ForegroundDisplaysWithoutMixed", "--foreground-monitors applies only to --placement Mixed."));
-        return new(placement, layout ?? DisplayLayout.SelectedDisplay, display, region, source, hotkey, describe, help, foreground);
+        return new(placement, layout ?? DisplayLayout.SelectedDisplay, display, region, source, hotkey, describe, help, foreground, targets, preset);
+    }
+
+    private static string[] ParseDisplays(string value, string code)
+    {
+        var ids = value.Split(',', StringSplitOptions.TrimEntries);
+        if (ids.Any(string.IsNullOrEmpty) || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+            throw new ConfigurationException(new(code, "Supply distinct current display device names separated by commas."));
+        return ids;
     }
 
     private static T ParseEnum<T>(string text, string code) where T : struct, Enum
@@ -117,10 +142,19 @@ internal sealed record HostOptions(Placement Placement, DisplayLayout Layout, st
 
 internal sealed record ContentSource(Uri Uri, string Kind)
 {
-    public static ContentSource Create(string address)
+    public const string EarthAddress = "https://earth.google.com/web/";
+
+    public static ContentSource Create(string? address, ContentPreset preset = ContentPreset.WebPage)
     {
         // Explorer's "Copy as path" adds quotation marks.
-        address = address.Trim().Trim('"');
+        address = preset == ContentPreset.GoogleEarth ? EarthAddress : (address ?? "").Trim().Trim('"');
+        if (preset == ContentPreset.FileExplorer)
+        {
+            if (!System.Uri.TryCreate(address, UriKind.Absolute, out var folder) || !folder.IsFile ||
+                folder.IsUnc || !Path.IsPathFullyQualified(folder.LocalPath) || !Directory.Exists(folder.LocalPath))
+                throw new ConfigurationException(new("FolderRequired", "Choose an existing folder on this computer."));
+            return new(folder, "Folder");
+        }
         if (address.Length == 0)
             throw new ConfigurationException(new("PageRequired", "Enter an https:// address or choose a file."));
         if (!System.Uri.TryCreate(address, UriKind.Absolute, out var uri) || !string.IsNullOrEmpty(uri.UserInfo) ||

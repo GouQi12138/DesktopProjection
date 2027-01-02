@@ -87,7 +87,7 @@ internal sealed class RendererSmoke(Placement placement, DisplayLayout layout)
         var viewport = await surface.WebView.ExecuteScriptAsync("[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]")
             .WaitAsync(TimeSpan.FromSeconds(5));
         using var size = JsonDocument.Parse(viewport);
-        Check.True(Math.Abs(size.RootElement[0].GetDouble() - 1280) <= 2 && Math.Abs(size.RootElement[1].GetDouble() - 720) <= 2,
+        Check.True(Math.Abs(size.RootElement[0].GetDouble() - 1280) <= 2 && Math.Abs(size.RootElement[1].GetDouble() - 680) <= 2,
             "The browser does not have one viewport across the displays");
         var region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
         try

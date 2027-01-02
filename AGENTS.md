@@ -3,8 +3,9 @@
 ## Mission and authority
 
 Build toward interactive projection of cooperative application content onto
-Windows 11 surfaces, beginning with the desktop. The program shows one web page at a
-time; it is not a finished universal host.
+Windows 11 surfaces, beginning with the desktop. The program hosts one shared
+web page, native File Explorer folder views or dedicated Windows Task Manager
+instances, not arbitrary application windows.
 
 Read `ClaudeProjects\desktop-projection\SESSION-BOOTSTRAP.md` first, then the
 current `BACKLOG.md` and the root `README.md`. Archived
@@ -34,7 +35,7 @@ inventory. Every new/moved document needs a role and content summary there.
 
 1. Separate target attachment, content rendering, input ownership, session policy,
    display mapping, and diagnostics. No renderer-specific HWND discovery in core.
-2. Placement decides both where the page appears and whether it receives input. Do not
+2. Per-display choices determine placement and input ownership. Do not
    add a separate input or window-policy switch. Treat session kind and displays independently.
 3. Prefer native input to an owned/focused HWND. Raw Input observation is not a
    replacement for focus, IME, pointer capture, or exclusive routing.
@@ -72,7 +73,7 @@ desktop as a routine build/test step. Invasive research requires a separate
 approved VM-only experiment with rollback and a lawful provenance basis.
 
 Interactive tests require an approved session and independent stop control.
-Do not automatically start a page on the user's desktop, an RDP session, a recovery
+Do not automatically start a projection on the user's desktop, an RDP session, a recovery
 utility or a downloaded third-party executable. No routine logging/export of keystrokes, IME
 text, clipboard data, page content, credentials, or token-bearing URLs.
 

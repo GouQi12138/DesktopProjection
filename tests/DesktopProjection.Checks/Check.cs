@@ -61,10 +61,43 @@ internal static class TestNatives
         return children;
     }
 
-    public static IntPtr Child(IntPtr parent, string className) => FindWindowExW(parent, IntPtr.Zero, className, null);
+    public static IntPtr Child(IntPtr parent, string className) => NativeMethods.FindWindowExW(parent, IntPtr.Zero, className, null);
     public static (int Style, int ExtendedStyle) Styles(IntPtr window) =>
         (NativeMethods.GetWindowLongW(window, -16), NativeMethods.GetWindowLongW(window, -20));
 
+    // A populated child can be visible with an empty GDI clip. Read the control's
+    // own drawing surface, without forcing a repaint or capturing a desktop.
+    public static bool HasPaintedText(IntPtr window, Rectangle sample)
+    {
+        if (window == IntPtr.Zero || !NativeMethods.IsWindowVisible(window)) return false;
+        var dc = GetDC(window);
+        Check.True(dc != IntPtr.Zero, "List drawing surface unavailable");
+        try
+        {
+            Check.True(GetClipBox(dc, out var rect) != 0, "Could not query the list drawing area");
+            var area = Rectangle.Intersect(rect.ToRectangle(), sample);
+            uint? first = null;
+            for (var y = area.Top; y < area.Bottom; y += 2)
+            for (var x = area.Left; x < area.Right; x += 3)
+            {
+                var pixel = GetPixel(dc, x, y);
+                if (pixel == uint.MaxValue) continue;
+                first ??= pixel;
+                if (first != pixel) return true;
+            }
+            return false;
+        }
+        finally { ReleaseDC(window, dc); }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")]
+    private static extern int GetClipBox(IntPtr dc, out NativeMethods.NativeRect rect);
+    [DllImport("gdi32.dll")]
+    private static extern uint GetPixel(IntPtr dc, int x, int y);
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DestroyWindow(IntPtr window);
@@ -76,8 +109,6 @@ internal static class TestNatives
     internal static extern IntPtr SetParent(IntPtr window, IntPtr parent);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     internal static extern IntPtr SendMessageW(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string? title);
 }
 
 // A window check with its own message loop, browser profile and JSON report. The profile of a failed check stays for review.

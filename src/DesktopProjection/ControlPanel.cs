@@ -6,26 +6,27 @@ namespace DesktopProjection;
 
 internal sealed class ControlPanel : Form
 {
+    private enum Destination { Preview, Desktop }
+
     private static readonly string Profile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ProjectionNames.App, "WebView2");
-    private readonly TextBox _page = new(), _region = new(), _hotkey = new();
-    private readonly ComboBox _placement = Selector(), _layout = Selector(), _display = Selector();
-    private readonly CheckedListBox _foregroundDisplays = new() { CheckOnClick = true, Height = 72, IntegralHeight = false };
-    private readonly TableLayoutPanel _foregroundRow;
+    private readonly TextBox _page = new(), _folder = new(), _region = new(), _hotkey = new();
+    private readonly ComboBox _preset = Selector(), _destination = Selector(), _display = Selector();
+    private readonly TableLayoutPanel _pageRow, _folderRow, _displayRow, _regionRow, _displayRows = Stack();
+    private readonly Dictionary<string, ComboBox> _modes = new(StringComparer.Ordinal);
+    private ProjectionRequest _desktop;
     private readonly CheckBox _consent = new() { Height = 44 };
     private readonly Label _environmentLabel = Caption(), _safetyLabel = Caption(), _noticeLabel = Caption(),
         _placementNote = Caption(), _summary = Caption(), _readiness = Caption();
     private readonly TextBox _status = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Height = 96, Visible = false };
-    private readonly Button _browse = new() { Text = "Choose file…", AutoSize = true };
     private readonly Button _start = new() { Text = "Start", AutoSize = true };
-    private readonly Button _stop = new() { Text = "Stop (closes page)", AutoSize = true };
+    private readonly Button _stop = new() { Text = "Stop", AutoSize = true };
     private readonly Button _register = new() { Text = "Register hotkey", AutoSize = true };
     private readonly Button _refresh = new() { Text = "Refresh", AutoSize = true };
     private readonly Button _auto = new() { Text = "Auto", AutoSize = true };
     private readonly SessionObserver _observer;
     private readonly ProjectionSession _session;
     private readonly NotifyIcon _tray;
-    private readonly HashSet<string> _foregroundSelection;
     private readonly List<PerDisplaySurface> _perDisplaySurfaces = [];
     private global::Windows.System.DispatcherQueueController? _compositionQueue;
     private bool _compositionShutdownStarted, _compositionShutdownComplete;
@@ -47,23 +48,41 @@ internal sealed class ControlPanel : Form
         ClientSize = new Size(680, 640);
         MinimumSize = new Size(580, 540);
         StartPosition = FormStartPosition.CenterScreen;
-        _page.Text = options.Source ?? "";
-        AddChoices(_placement, options.Placement, ProjectionNames.Label);
-        AddChoices(_layout, options.Layout, ProjectionNames.Label);
+        AddChoices(_preset, options.Preset, ProjectionNames.Label);
+        AddChoices(_destination, options.Placement == Placement.Preview ? Destination.Preview : Destination.Desktop,
+            value => value == Destination.Preview ? "Preview window" : "Desktop");
+        _desktop = options.Request(approved: false) with
+        {
+            Placement = options.Placement == Placement.Preview ? Placement.AboveIcons : options.Placement,
+        };
+        if (options.Preset == ContentPreset.FileExplorer) _folder.Text = options.Source ?? "";
+        else _page.Text = options.Source ?? "";
         _region.Text = options.Region is { } region
             ? FormattableString.Invariant($"{region.X},{region.Y},{region.Width},{region.Height}") : "auto";
         _hotkey.Text = options.Hotkey.Label;
         _preferredDisplay = options.DisplayId;
-        _foregroundSelection = new(options.ForegroundDisplays ?? [], StringComparer.Ordinal);
         _environment = SessionProbe.Read();
 
         _observer = new SessionObserver();
         _session = new ProjectionSession(CreateSurface);
         _session.Changed += RenderStatus;
-        _page.TextChanged += (_, _) => RefreshActions();
-        _browse.Click += (_, _) => ChooseFile();
-        _placement.SelectedIndexChanged += (_, _) => SelectPlacement();
-        _layout.SelectedIndexChanged += (_, _) => SelectPlacement();
+        _session.ContentNotice += ShowNotice;
+        var filePicker = new Button { Text = "Choose file…", AutoSize = true };
+        var folderPicker = new Button { Text = "Choose folder…", AutoSize = true };
+        filePicker.Click += (_, _) => ChooseFile();
+        folderPicker.Click += (_, _) =>
+        {
+            using var dialog = new FolderBrowserDialog { ShowNewFolderButton = false };
+            if (dialog.ShowDialog(this) == DialogResult.OK) _folder.Text = dialog.SelectedPath;
+        };
+        _page.TextChanged += (_, _) => SelectionChanged();
+        _folder.TextChanged += (_, _) => SelectionChanged();
+        _preset.SelectedIndexChanged += (_, _) =>
+        {
+            if (Preset != ContentPreset.WebPage && !OnDesktop) _destination.SelectedItem = Destination.Desktop;
+            else SelectPlacement();
+        };
+        _destination.SelectedIndexChanged += (_, _) => SelectPlacement();
         _observer.StopRequested += () => _session.Suspend("EmergencyHotkey");
         _observer.EnvironmentChanged += reason => RefreshEnvironment(reason);
         _display.SelectedIndexChanged += (_, _) =>
@@ -72,20 +91,16 @@ internal sealed class ControlPanel : Form
             if (_display.SelectedItem is DisplayChoice choice) _preferredDisplay = choice.Area.Id;
             SelectionChanged();
         };
-        _foregroundDisplays.ItemCheck += (_, args) =>
-        {
-            if (_refreshingDisplays || _foregroundDisplays.Items[args.Index] is not DisplayChoice choice) return;
-            _foregroundSelection.IntersectWith(_displays.Select(display => display.Id));
-            if (args.NewValue == CheckState.Checked) _foregroundSelection.Add(choice.Area.Id);
-            else _foregroundSelection.Remove(choice.Area.Id);
-            SelectionChanged();
-        };
         _region.TextChanged += (_, _) => SelectionChanged();
         _hotkey.TextChanged += (_, _) => SelectionChanged();
         _consent.CheckedChanged += (_, _) => RefreshActions();
 
         _register.Click += (_, _) => RegisterHotkey();
-        _refresh.Click += (_, _) => RefreshEnvironment();
+        _refresh.Click += (_, _) =>
+        {
+            RefreshEnvironment();
+            if (OnDesktop && _modes.Count > 0) ChooseDisplays();
+        };
         _auto.Click += (_, _) => _region.Text = "auto";
         _start.Click += async (_, _) => await StartSurfaceAsync();
         _stop.Click += (_, _) => _session.Suspend("UserPause");
@@ -95,12 +110,14 @@ internal sealed class ControlPanel : Form
         details.Click += (_, _) => _status.Visible = !_status.Visible;
         _summary.ForeColor = SystemColors.HotTrack;
         _noticeLabel.Visible = false;
-        _foregroundRow = Field("Above icons on", _foregroundDisplays);
+        _pageRow = Field("Address or file", _page, filePicker);
+        _folderRow = Field("Folder", _folder, folderPicker);
+        _displayRow = Field("Display", _display);
+        _regionRow = Field("Region (px)", _region, _auto);
         var settings = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         settings.Controls.Add(Stack(
-            Group("Page", Field("Address or file", _page, _browse)),
-            Group("Placement", Field("Show in", _placement), _placementNote, Field("Displays", _layout),
-                Field("Display", _display, _refresh), Field("Region (px)", _region, _auto), _foregroundRow),
+            Group("Content", Field("Preset", _preset), _pageRow, _folderRow),
+            Group("Placement", Field("Show in", _destination, _refresh), _displayRow, _displayRows, _regionRow, _placementNote),
             Group("Stop hotkey", Field("Hotkey", _hotkey, _register), _safetyLabel)));
         var layout = new TableLayoutPanel
         {
@@ -119,7 +136,7 @@ internal sealed class ControlPanel : Form
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open controls", null, (_, _) => ShowControls());
-        menu.Items.Add("Stop (closes page)", null, (_, _) => _session.Suspend("TrayPause"));
+        menu.Items.Add("Stop", null, (_, _) => _session.Suspend("TrayPause"));
         menu.Items.Add("Exit", null, (_, _) => Close());
         _tray = new NotifyIcon
         {
@@ -162,12 +179,14 @@ internal sealed class ControlPanel : Form
             throw new ConfigurationException(new("DisplayDpiContextFailed", "Physical display coordinates are unavailable.", Marshal.GetLastWin32Error()));
         try
         {
-            return Screen.AllScreens.Select(screen =>
+            return Screen.AllScreens.Select(listed =>
             {
-                var bounds = screen.Bounds;
+                var bounds = listed.Bounds;
                 var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
-                if (NativeMethods.MonitorFromPoint(center, 0) == IntPtr.Zero)
-                    throw new ConfigurationException(new("DisplayUnavailable", "A display disappeared during the DPI query."));
+                // AllScreens caches Screen instances, including previously read working areas.
+                var screen = Screen.FromPoint(center);
+                if (screen.DeviceName != listed.DeviceName || screen.Bounds != bounds)
+                    throw new ConfigurationException(new("DisplayUnavailable", "A display changed during the display query."));
                 var probe = new NativeWindow();
                 try
                 {
@@ -221,10 +240,8 @@ internal sealed class ControlPanel : Form
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         foreach (var control in controls)
         {
-            control.Dock = DockStyle.Top;
+            control.Dock = control is Label ? DockStyle.Fill : DockStyle.Top;
             stack.Controls.Add(control);
-            if (control is Label)
-                stack.ClientSizeChanged += (_, _) => control.MaximumSize = new(Math.Max(1, stack.ClientSize.Width - control.Margin.Horizontal), 0);
         }
         return stack;
     }
@@ -255,7 +272,8 @@ internal sealed class ControlPanel : Form
 
     private void RefreshDisplays(IReadOnlyList<DisplayArea> displays)
     {
-        if (!_displays.SequenceEqual(displays)) _consent.Checked = false;
+        if (_displays.SequenceEqual(displays)) return;
+        _consent.Checked = false;
         _displays = displays;
         var choices = displays.Select(area => new DisplayChoice(area)).ToArray();
         _refreshingDisplays = true;
@@ -267,11 +285,28 @@ internal sealed class ControlPanel : Form
                 : choices.FirstOrDefault(choice => choice.Area.Id == _preferredDisplay);
             if (_preferredDisplay is null && _display.SelectedItem is DisplayChoice selected)
                 _preferredDisplay = selected.Area.Id;
-            _foregroundDisplays.Items.Clear();
-            foreach (var choice in choices)
-                _foregroundDisplays.Items.Add(choice, _foregroundSelection.Contains(choice.Area.Id));
+            _displayRows.SuspendLayout();
+            while (_displayRows.Controls.Count > 0) _displayRows.Controls[0].Dispose();
+            _modes.Clear();
+            foreach (var area in displays)
+            {
+                var mode = Selector();
+                AddChoices(mode, _desktop.ModeFor(area), ProjectionNames.Label);
+                _modes.Add(area.Id, mode);
+                var name = area.Id[(area.Id.LastIndexOf('\\') + 1)..];
+                var row = Field(name + (area.Primary ? " (main)" : ""), mode);
+                row.Dock = DockStyle.Top;
+                mode.AccessibleName = area.Id;
+                mode.AccessibleDescription = $"{area.Bounds.Width} × {area.Bounds.Height}";
+                _displayRows.Controls.Add(row);
+                mode.SelectedIndexChanged += (_, _) => { if (!_refreshingDisplays) ChooseDisplays(); };
+            }
         }
-        finally { _refreshingDisplays = false; }
+        finally
+        {
+            _displayRows.ResumeLayout(true);
+            _refreshingDisplays = false;
+        }
     }
 
     private void RefreshEnvironment(string? change = null)
@@ -301,6 +336,9 @@ internal sealed class ControlPanel : Form
     private bool SafetyReady => _observer.Ready && _hotkeyFailure is null;
     private bool HotkeyEdited => _observer.HotkeyLabel is { } registered && registered != _hotkey.Text;
     private bool Running => _session.Status.ResumeOnUnlock || _session.Status.State is ProjectionState.Active or ProjectionState.Attaching;
+    private bool OnDesktop => _destination.SelectedItem is Destination.Desktop;
+    private ContentPreset Preset => (ContentPreset)_preset.SelectedItem!;
+    private bool CustomRegion => Preset == ContentPreset.WebPage && (!OnDesktop || _desktop.Layout == DisplayLayout.SelectedDisplay);
 
     private void RegisterHotkey()
     {
@@ -335,52 +373,47 @@ internal sealed class ControlPanel : Form
         RefreshActions();
     }
 
+    private void ChooseDisplays()
+    {
+        _desktop = ProjectionRequest.Desktop(_modes.Select(pair => (pair.Key, (DisplayMode)pair.Value.SelectedItem!)));
+        SelectPlacement();
+    }
+
     private void SelectPlacement()
     {
-        if (_closing || _starting || _placement.SelectedItem is not Placement placement ||
-            _layout.SelectedItem is not DisplayLayout layout) return;
-        if (ProjectionPolicy.RequiredLayout(placement) is { } required && layout != required)
-        {
-            _layout.SelectedItem = required; // Selecting it runs this handler again.
-            return;
-        }
+        if (_closing || _starting || Running) return;
         _consent.Checked = false;
-        _session.Select(placement, layout);
+        if (OnDesktop) _session.Select(_desktop.Placement, _desktop.Layout);
+        else _session.Select(Placement.Preview, DisplayLayout.SelectedDisplay);
     }
 
     private bool CanStart(out ProjectionRequest? request, out ContentSource? content, out string reason)
     {
         request = null;
         content = null;
-        reason = "Stop closes the page. Start loads it again.";
+        reason = "Stop closes the projection. Start opens it again.";
         if (_starting || _closing || Running) return false;
-        var status = _session.Status;
-        var span = status.Layout == DisplayLayout.SpanDisplays;
-        var displayId = span ? null : (_display.SelectedItem as DisplayChoice)?.Area.Id;
-        if (!span && displayId is null)
+        if (!OnDesktop && _display.SelectedItem is not DisplayChoice)
         {
             reason = "Select a current display or refresh the display list.";
             return false;
         }
-        if (status.Placement == Placement.Mixed && !_foregroundSelection.IsSubsetOf(_displays.Select(display => display.Id)))
-        {
-            reason = "A display chosen for above the icons is not connected. Choose the displays again.";
-            return false;
-        }
         try
         {
-            content = ContentSource.Create(_page.Text);
-            var region = span || _region.Text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)
+            if (!_environment.Elevated && Preset != ContentPreset.TaskManager)
+                content = ContentSource.Create(Preset == ContentPreset.FileExplorer ? _folder.Text : _page.Text, Preset);
+            var region = !CustomRegion || _region.Text.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)
                 ? null : HostOptions.ParseRegion(_region.Text);
-            request = new(status.Placement, status.Layout, displayId, region, _consent.Checked,
-                status.Placement == Placement.Mixed ? _foregroundSelection.ToArray() : null);
+            request = OnDesktop
+                ? _desktop with { Region = region, AttachmentApproved = _consent.Checked, Preset = Preset }
+                : new(Placement.Preview, DisplayLayout.SelectedDisplay, _preferredDisplay, region, false, Preset: Preset);
             var failure = ProjectionPolicy.Evaluate(request, _environment, _displays, SafetyReady).Failure;
             // Explain an invalid placement before asking for approval, without changing the real veto.
             var message = failure?.Code is "AttachmentApprovalRequired" or "SafetyControlUnavailable"
                 ? ProjectionPolicy.Evaluate(request with { AttachmentApproved = true }, _environment, _displays, true).Failure?.Message ?? failure.Message
                 : failure?.Message;
             reason = HotkeyEdited ? "Register the edited stop hotkey before starting."
-                : message ?? "Ready. Start opens the page.";
+                : message ?? "Ready. Press Start to open the projection.";
             return !HotkeyEdited && failure is null;
         }
         catch (ConfigurationException exception)
@@ -425,22 +458,26 @@ internal sealed class ControlPanel : Form
         if (_closing) return;
         _status.Text = JsonSerializer.Serialize(status, new JsonSerializerOptions(HostJson.Options) { WriteIndented = true });
         _summary.Text = status.Failure is { } failure ? $"{failure.Code}: {failure.Message}"
-            : status.ResumeOnUnlock ? "Locked · The page returns after unlock"
-            : status.State == ProjectionState.Active ? $"Active · {ProjectionNames.Label(status.Placement)}"
+            : status.ResumeOnUnlock ? "Locked · The projection returns after unlock"
+            : status.State == ProjectionState.Active ? $"Active · {ProjectionNames.Label(Preset)} · {ProjectionNames.Label(status.Placement)}"
             : status.State == ProjectionState.Suspended ? $"Stopped · {status.Reason}" : status.State.ToString();
         _environmentLabel.Text = $"Session {_environment.SessionId} · {_environment.Kind} · " +
             $"{(!_environment.Connected ? "Disconnected" : _environment.Unlocked ? "Unlocked" : "Locked")} · Displays: {_displays.Count}";
-        _placementNote.Text = status.Placement switch
+        _placementNote.Text = (status.Placement, Preset) switch
         {
-            Placement.AboveIcons => "Covers the desktop icons and receives input. Application windows can cover it.",
-            Placement.BehindIcons => "Shows behind the desktop icons, without input. Windows may keep its wallpaper layer after exit.",
-            Placement.Mixed => "One page across all displays: above the icons on the displays checked below, behind them on the others. Browser menus are unavailable.",
-            _ => "A regular window. It does not change the desktop.",
+            (_, ContentPreset.TaskManager) => "Windows Task Manager opens on each selected display. Stop closes these instances.",
+            (Placement.Preview, _) => "A regular window. It does not change the desktop.",
+            (_, ContentPreset.FileExplorer) => "Each display has its own folder view in its working area. File operations affect the real files.",
+            (Placement.BehindIcons, ContentPreset.GoogleEarth) => "Earth fills the working areas. If an announcement covers the globe, dismiss it in a preview first.",
+            (_, ContentPreset.GoogleEarth) => "One globe spans the selected working areas. Taskbars stay clear.",
+            _ => "One page spans the selected working areas. Application windows can cover it.",
         };
+        if (status.Placement == Placement.Mixed && Preset is ContentPreset.WebPage or ContentPreset.GoogleEarth)
+            _placementNote.Text += " Browser menus are unavailable.";
         _consent.Text = (status.Placement == Placement.AboveIcons
-            ? "I approve attaching the page to Explorer's desktop. "
-            : "I approve attaching the page to Explorer's desktop and preparing its wallpaper layer. ") +
-            "If the page's window stops responding, the desktop may too.";
+            ? "I approve attaching to Explorer's desktop. "
+            : "I approve attaching to Explorer's desktop and preparing its wallpaper layer. ") +
+            "If the projection stops responding, the desktop may too.";
         RefreshActions();
     }
 
@@ -448,30 +485,32 @@ internal sealed class ControlPanel : Form
     {
         if (_closing) return;
         var configurable = !_starting && !Running;
-        var placement = _session.Status.Placement;
         _start.Enabled = CanStart(out _, out _, out var reason);
         _readiness.Text = reason;
         _stop.Enabled = Running;
-        _page.Enabled = _browse.Enabled = _placement.Enabled = configurable;
-        _layout.Enabled = configurable && ProjectionPolicy.RequiredLayout(placement) is null;
+        _preset.Enabled = _destination.Enabled = configurable;
+        _pageRow.Enabled = _folderRow.Enabled = configurable && !_environment.Elevated;
+        _pageRow.Visible = Preset == ContentPreset.WebPage;
+        _folderRow.Visible = Preset == ContentPreset.FileExplorer;
         _consent.Enabled = _hotkey.Enabled = _register.Enabled = _refresh.Enabled = configurable;
-        _display.Enabled = _region.Enabled = _auto.Enabled = configurable && _session.Status.Layout == DisplayLayout.SelectedDisplay;
-        _foregroundRow.Visible = placement == Placement.Mixed;
-        _foregroundDisplays.Enabled = configurable && placement == Placement.Mixed;
-        _consent.Visible = placement != Placement.Preview;
+        _displayRow.Enabled = _regionRow.Enabled = _displayRows.Enabled = configurable;
+        _displayRow.Visible = !OnDesktop;
+        _displayRows.Visible = OnDesktop;
+        _regionRow.Visible = CustomRegion;
+        _consent.Visible = OnDesktop;
         _safetyLabel.Text = _hotkeyFailure is { } failure ? $"{failure.Code}: {failure.Message}"
             : HotkeyEdited ? $"Not applied. Registered stop hotkey: {_observer.HotkeyLabel}."
-            : SafetyReady ? $"Registered: {_observer.HotkeyLabel}. Stops the page even if it is busy."
+            : SafetyReady ? $"Registered: {_observer.HotkeyLabel}. Stops the projection."
             : "The stop hotkey registers when controls open.";
     }
 
-    private WebViewSurface CreateSurface(ProjectionPlan plan)
+    private IProjectionSurface CreateSurface(ProjectionPlan plan)
     {
-        var content = _content ?? throw new InvalidOperationException("No page was selected.");
-        WebViewSurface surface = plan.Placement == Placement.Mixed
+        if (plan.Preset == ContentPreset.TaskManager) return new TaskManagerSurface(plan);
+        var content = _content ?? throw new InvalidOperationException("No content was selected.");
+        if (plan.Preset == ContentPreset.FileExplorer) return new ExplorerSurface(plan, content.Uri.LocalPath);
+        return plan.Placement == Placement.Mixed
             ? CreatePerDisplaySurface(plan, content) : new ProjectionSurface(plan, content, Profile);
-        surface.ContentNotice += ShowNotice;
-        return surface;
     }
 
     private PerDisplaySurface CreatePerDisplaySurface(ProjectionPlan plan, ContentSource content)

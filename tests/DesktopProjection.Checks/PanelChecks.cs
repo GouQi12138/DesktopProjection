@@ -21,8 +21,10 @@ internal static class PanelChecks
                 CheckSelection(HostOptions.Parse(args));
         }
         CheckSwitching();
+        CheckPresets();
         CheckAddress();
         CheckReadiness();
+        CheckRestore();
         CheckMissingDisplay();
         output.WriteLine("PASS: panel");
         return 0;
@@ -37,22 +39,48 @@ internal static class PanelChecks
     private static void CheckSwitching()
     {
         using var controls = new Controls(HostOptions.Parse([]));
-        controls.Placement.SelectedItem = Placement.AboveIcons;
+        controls.Destination.SelectedIndex = 1;
         controls.Verify(Placement.AboveIcons, DisplayLayout.SelectedDisplay);
-        controls.Consent.Checked = true;
-        controls.Layout.SelectedItem = DisplayLayout.SpanDisplays;
-        controls.Verify(Placement.AboveIcons, DisplayLayout.SpanDisplays);
         var aboveIcons = controls.Consent.Text;
+        var primary = controls.Mode(Screen.PrimaryScreen!);
         controls.Consent.Checked = true;
-        controls.Placement.SelectedItem = Placement.BehindIcons;
-        controls.Verify(Placement.BehindIcons, DisplayLayout.SpanDisplays);
+        primary.SelectedItem = DisplayMode.Background;
+        controls.Verify(Placement.BehindIcons, DisplayLayout.SelectedDisplay);
         Check.True(controls.Consent.Text != aboveIcons && controls.Consent.Text.Contains("wallpaper", StringComparison.Ordinal),
             "The approval does not mention the wallpaper layer");
-        controls.Layout.SelectedItem = DisplayLayout.SelectedDisplay;
-        controls.Placement.SelectedItem = Placement.Mixed;
-        controls.Verify(Placement.Mixed, DisplayLayout.SpanDisplays);
-        controls.Placement.SelectedItem = Placement.Preview;
+        if (Screen.AllScreens.FirstOrDefault(screen => !screen.Primary) is { } other)
+        {
+            controls.Consent.Checked = true;
+            controls.Mode(other).SelectedItem = DisplayMode.Interactive;
+            controls.Verify(Placement.Mixed, DisplayLayout.SpanDisplays);
+            primary.SelectedItem = DisplayMode.Interactive;
+            controls.Verify(Placement.AboveIcons, DisplayLayout.SpanDisplays);
+            controls.Mode(other).SelectedItem = DisplayMode.Off;
+            controls.Verify(Placement.AboveIcons, DisplayLayout.SelectedDisplay);
+        }
+        controls.Destination.SelectedIndex = 0;
         controls.Verify(Placement.Preview, DisplayLayout.SelectedDisplay);
+    }
+
+    private static void CheckPresets()
+    {
+        using var controls = new Controls(HostOptions.Parse([]));
+        controls.Preset.SelectedItem = ContentPreset.GoogleEarth;
+        controls.Verify(Placement.AboveIcons, DisplayLayout.SelectedDisplay);
+        Check.True(!controls.Page.Visible && !controls.Folder.Visible && !controls.Region.Visible, "Earth exposed a manual source or size");
+        controls.Consent.Checked = true;
+        controls.Preset.SelectedItem = ContentPreset.TaskManager;
+        Check.True(!controls.Consent.Checked && !controls.Page.Visible && !controls.Folder.Visible && !controls.Region.Visible &&
+            controls.Shows("Windows Task Manager"), "Task Manager retained consent or requested a source");
+        controls.Consent.Checked = true;
+        if (!Environment.IsPrivilegedProcess)
+            Check.True(!controls.Start.Enabled && controls.Shows("run DesktopProjection as administrator"), "Missing administrator guidance");
+        controls.Preset.SelectedItem = ContentPreset.FileExplorer;
+        Check.True(controls.Folder.Visible && !controls.Region.Visible && !controls.Consent.Checked &&
+            !controls.Start.Enabled && controls.Shows("existing folder"), "Folder selection kept approval or allowed an empty path");
+        controls.Folder.Text = AppContext.BaseDirectory;
+        controls.Mode(Screen.PrimaryScreen!).SelectedItem = DisplayMode.Off;
+        Check.True(!controls.Start.Enabled && controls.Shows("at least one display"), "An empty display selection was not explained");
     }
 
     private static void CheckAddress()
@@ -81,7 +109,8 @@ internal static class PanelChecks
         controls.Region.Text = "0,0,100,100";
         Check.True(!controls.Start.Enabled && controls.Shows("320 by 240"), "An invalid region allowed Start or was not explained");
 
-        controls.Placement.SelectedItem = Placement.BehindIcons;
+        controls.Destination.SelectedIndex = 1;
+        controls.Mode(Screen.PrimaryScreen!).SelectedItem = DisplayMode.Background;
         controls.Panel.Size = controls.Panel.MinimumSize;
         controls.Panel.PerformLayout();
         foreach (var action in controls.Start.Parent!.Controls.Cast<Control>().Append(controls.Consent))
@@ -98,21 +127,48 @@ internal static class PanelChecks
         using var controls = new Controls(HostOptions.Parse(
             ["--placement", "Mixed", "--foreground-monitors", "missing", "--source", "https://example.invalid/"]));
         Check.True(!controls.Start.Enabled && controls.Shows("not connected"), "A display that is not connected was ignored");
-        controls.Foreground.SetItemChecked(0, true);
+        controls.Mode(Screen.PrimaryScreen!).SelectedItem = DisplayMode.Interactive;
         Check.True(!controls.Shows("not connected"), "Choosing the displays again did not help");
+
+        using var unplugged = new Controls(HostOptions.Parse(
+            ["--preset", "GoogleEarth", "--monitor", Screen.PrimaryScreen!.DeviceName + ",missing"]));
+        Check.True(unplugged.Shows("not connected"), "A missing target was silently replaced");
+        unplugged.Consent.Checked = true;
+        unplugged.All.OfType<Button>().Single(button => button.Text == "Refresh").PerformClick();
+        Check.True(!unplugged.Shows("not connected") && !unplugged.Consent.Checked &&
+            unplugged.Mode(Screen.PrimaryScreen!).SelectedItem is DisplayMode.Interactive,
+            "Refresh did not keep the displayed choice and request new approval");
     }
 
-    private sealed class Controls : IDisposable
+    private static void CheckRestore()
+    {
+        using var controls = new Controls(HostOptions.Parse(["--preset", "GoogleEarth"]));
+        Point Position(Control control) => controls.Panel.PointToClient(control.PointToScreen(Point.Empty));
+        var start = Position(controls.Start);
+        var preset = Position(controls.Preset);
+        var size = controls.Panel.Size;
+        controls.Panel.WindowState = FormWindowState.Minimized;
+        controls.Panel.WindowState = FormWindowState.Normal;
+        Check.Equal(start, Position(controls.Start), "Restoring the panel moved the actions");
+        Check.Equal(preset, Position(controls.Preset), "Restoring the panel moved the preset picker");
+        controls.Panel.Size = controls.Panel.MinimumSize;
+        controls.Panel.Size = size;
+        Check.Equal(start, Position(controls.Start), "Widening the panel did not restore the action row");
+        Check.Equal(preset, Position(controls.Preset), "Widening the panel did not restore the settings");
+    }
+
+    internal sealed class Controls : IDisposable
     {
         public ControlPanel Panel { get; }
         public Control[] All { get; }
-        public ComboBox Placement { get; }
-        public ComboBox Layout { get; }
+        public ComboBox Destination { get; }
+        public ComboBox Preset { get; }
         public TextBox Page { get; }
+        public TextBox Folder { get; }
         public TextBox Region { get; }
         public CheckBox Consent { get; }
         public Button Start { get; }
-        public CheckedListBox Foreground { get; }
+        public Button Stop { get; }
         private readonly TextBox _diagnostics;
         private readonly ComboBox _display;
 
@@ -121,32 +177,39 @@ internal static class PanelChecks
             Panel = new ControlPanel(options);
             Panel.Show();
             All = Descendants(Panel).ToArray();
-            Placement = Named<ComboBox>("Show in");
-            Layout = Named<ComboBox>("Displays");
+            Destination = Named<ComboBox>("Show in");
+            Preset = Named<ComboBox>("Preset");
             _display = Named<ComboBox>("Display");
             Page = Named<TextBox>("Address or file");
+            Folder = Named<TextBox>("Folder");
             Region = Named<TextBox>("Region (px)");
             Consent = All.OfType<CheckBox>().Single();
             Start = All.OfType<Button>().Single(button => button.Text == "Start");
-            Foreground = All.OfType<CheckedListBox>().Single();
+            Stop = All.OfType<Button>().Single(button => button.Text == "Stop");
             _diagnostics = All.OfType<TextBox>().Single(control => control.Multiline && control.ReadOnly);
         }
 
         private T Named<T>(string name) where T : Control => All.OfType<T>().Single(control => control.AccessibleName == name);
+        public ComboBox Mode(Screen screen) => Named<ComboBox>(screen.DeviceName);
         public bool Shows(string text) => All.OfType<Label>().Any(label => label.Text.Contains(text, StringComparison.Ordinal));
 
         public void Verify(Placement placement, DisplayLayout layout)
         {
-            Check.Equal<object?>(placement, Placement.SelectedItem, "Selected placement");
-            Check.Equal<object?>(layout, Layout.SelectedItem, "Selected layout");
+            var desktop = placement != Placement.Preview;
+            Check.Equal(desktop, Destination.SelectedIndex == 1, "Selected destination");
             using var json = JsonDocument.Parse(_diagnostics.Text);
             Check.Equal(placement.ToString(), json.RootElement.GetProperty("placement").GetString(), "Reported placement");
             Check.Equal(layout.ToString(), json.RootElement.GetProperty("layout").GetString(), "Reported layout");
             Check.Equal("Stopped", json.RootElement.GetProperty("state").GetString(), "Selecting a placement started the page");
-            Check.Equal(ProjectionPolicy.RequiredLayout(placement) is null, Layout.Enabled, "Layout choice");
-            Check.Equal(layout == DisplayLayout.SelectedDisplay, _display.Enabled, "Display choice");
-            Check.Equal(placement == DesktopProjection.Placement.Mixed, Foreground.Enabled, "Displays above the icons");
-            Check.Equal(Screen.AllScreens.Length, Foreground.Items.Count, "Listed displays");
+            Check.Equal(!desktop, _display.Visible, "Preview display choice");
+            foreach (var screen in Screen.AllScreens)
+            {
+                var mode = Mode(screen);
+                Check.Equal(desktop, mode.Visible, "Desktop display choice");
+                var label = mode.Parent!.Controls.OfType<Label>().Single();
+                Check.True(label.Text.Length > 0 && label.Text.StartsWith(screen.DeviceName.Split('\\')[^1], StringComparison.Ordinal),
+                    "The display choice has no visible device identifier");
+            }
             Check.True(!Consent.Checked, "Selecting a placement kept an earlier approval");
             Check.Equal(placement != DesktopProjection.Placement.Preview, Consent.Visible, "Approval is asked only for desktop placement");
         }

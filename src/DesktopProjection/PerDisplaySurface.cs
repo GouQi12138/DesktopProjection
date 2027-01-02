@@ -9,10 +9,11 @@ namespace DesktopProjection;
 // Mixed placement: one WebView2 composition controller renders one scene into our visual tree, and PerDisplayLayers
 // shows it above the icons on the selected displays and behind them elsewhere. Mouse input is forwarded from the
 // masked source window; keyboard and IME stay native through controller focus.
-internal sealed class PerDisplaySurface : WebViewSurface
+internal sealed class PerDisplaySurface : ProjectionWindow
 {
     private readonly ProjectionPlan _plan;
     private readonly PerDisplayLayout _layout;
+    private readonly WebViewContent _page;
     private readonly string _profile;
     private Compositor? _compositor;
     private DesktopWindowTarget? _target;
@@ -21,13 +22,16 @@ internal sealed class PerDisplaySurface : WebViewSurface
     private uint _buttons;
 
     internal Task Disposal { get; private set; } = Task.CompletedTask;
+    public override string? RuntimeVersion => _page.RuntimeVersion;
+    internal uint? BrowserProcessId => _page.BrowserProcessId;
     internal PerDisplayLayers? Layers { get; private set; }
     internal CoreWebView2CompositionController? Controller { get; private set; }
     internal ContainerVisual? Scene { get; private set; }
     private bool OwnsCapture => IsHandleCreated && GetCapture() == Handle;
 
-    public PerDisplaySurface(ProjectionPlan plan, ContentSource content, string profile) : base(content)
+    public PerDisplaySurface(ProjectionPlan plan, ContentSource content, string profile)
     {
+        _page = new(content);
         var (layout, failure) = PerDisplayLayout.Create(plan);
         _layout = layout ?? throw new SurfaceException(failure ?? new("PerDisplaySelectionInvalid", "The per-display layout is invalid."));
         _plan = _layout.Plan;
@@ -98,7 +102,7 @@ internal sealed class PerDisplaySurface : WebViewSurface
             // Browser-native menus would follow the off-display controller origin.
             controller.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             controller.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
-            await LoadContentAsync(controller.CoreWebView2, cancellationToken);
+            await _page.LoadAsync(controller.CoreWebView2, Navigation, NotifyContent, ReportFailure, cancellationToken);
         }
         catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested || Releasing)
         {

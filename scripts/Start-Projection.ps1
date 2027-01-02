@@ -2,9 +2,11 @@
 
 <#
 .SYNOPSIS
-Open the controls of the built program. A page starts only after you press Start.
+Open the controls of the built program. Projection starts only after you press Start.
+.PARAMETER Preset
+WebPage, GoogleEarth or FileExplorer in a normal terminal. TaskManager requires an administrator terminal.
 .PARAMETER Source
-https:// address or full path of a local file. Default: the offline InputLab test page.
+WebPage: HTTPS address or local file (default: InputLab). FileExplorer: local folder. Omit for GoogleEarth and TaskManager.
 .PARAMETER Region
 x,y,width,height in physical pixels inside the display's working area.
 .PARAMETER Describe
@@ -14,18 +16,20 @@ Record states, codes and the exit code in artifacts\build\lifetime. Keep the ter
 .EXAMPLE
 (.\scripts\Start-Projection.ps1 -Describe | ConvertFrom-Json).displays | Format-Table id, primary, dpi
 .EXAMPLE
-.\scripts\Start-Projection.ps1 -Placement Mixed -ForegroundMonitors '\\.\DISPLAY2' -Source 'https://earth.google.com/web/'
+.\scripts\Start-Projection.ps1 -Preset GoogleEarth -Placement Mixed -ForegroundMonitors '\\.\DISPLAY2'
 #>
 [CmdletBinding(DefaultParameterSetName = 'Open')]
 param(
+    [ValidateSet('WebPage', 'GoogleEarth', 'FileExplorer', 'TaskManager')]
+    [string]$Preset = 'WebPage',
     [ValidateSet('Preview', 'AboveIcons', 'BehindIcons', 'Mixed')]
-    [string]$Placement = 'Preview',
+    [string]$Placement,
     [ValidateSet('SelectedDisplay', 'SpanDisplays')]
     [string]$Layout,
     [string[]]$ForegroundMonitors,
-    [string]$Monitor,
+    [string[]]$Monitor,
     [string]$Region,
-    [string]$Source = (Join-Path (Split-Path $PSScriptRoot) 'samples\InputLab\index.html'),
+    [string]$Source,
     [string]$Hotkey,
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Debug',
@@ -42,12 +46,16 @@ $build = Join-Path (Split-Path $PSScriptRoot) 'artifacts\build'
 $exe = Join-Path $build "bin\DesktopProjection\$($Configuration.ToLowerInvariant())_win-x64\DesktopProjection.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw "Build the $Configuration configuration first." }
 
-$arguments = @('--placement', $Placement)
+if ($Preset -eq 'WebPage' -and -not $PSBoundParameters.ContainsKey('Source')) {
+    $Source = Join-Path (Split-Path $PSScriptRoot) 'samples\InputLab\index.html'
+}
+$arguments = @('--preset', $Preset)
 $optional = [ordered]@{
+    '--placement' = $Placement
     '--source' = $Source
     '--layout' = $Layout
     '--foreground-monitors' = $ForegroundMonitors -join ','
-    '--monitor' = $Monitor
+    '--monitor' = $Monitor -join ','
     '--region' = $Region
     '--hotkey' = $Hotkey
 }
@@ -69,6 +77,7 @@ function Format-Record([System.Collections.IDictionary]$Record) {
     $values = [ordered]@{}
     foreach ($key in 'state', 'generation', 'reason', 'placement', 'layout') { $values[$key] = $Record[$key] }
     if ($plan = $Record['plan']) {
+        $values['preset'] = $plan['preset']
         $values['displays'] = $plan['displays'].ForEach({ $_['id'] }) -join ','
         $values['aboveIconsOn'] = $plan['foregroundDisplays']?.Where({ $_ }) -join ','
     }

@@ -2,8 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace DesktopProjection;
 
-// One shared viewport. Displays in Plan.ForegroundDisplays are above icons with native input; the others stay
-// behind usable icons. Secondary displays are covered fully, the primary keeps its working area (taskbar policy).
+// One shared viewport, clipped to the selected displays on each side of the icon layer.
 internal sealed record PerDisplayLayout(ProjectionPlan Plan, Rectangle[] Foreground, Rectangle[] Background)
 {
     // WebView2 keeps an input window at ParentWindow + Bounds, directly above the desktop, so that origin is moved
@@ -14,11 +13,12 @@ internal sealed record PerDisplayLayout(ProjectionPlan Plan, Rectangle[] Foregro
     {
         var selection = plan.ForegroundDisplays;
         var ids = selection is null ? new HashSet<string>(StringComparer.Ordinal) : selection.ToHashSet(StringComparer.Ordinal);
+        if (ids.Any(id => !plan.Displays.Any(display => display.Id == id)))
+            return (null, new("PerDisplaySelectionInvalid", "A display chosen for input is not connected or not selected. Choose the displays again."));
         if (plan.Placement != Placement.Mixed || plan.Layout != DisplayLayout.SpanDisplays || selection is null ||
             ids.Count != selection.Count || ids.Count == 0 || ids.Count >= plan.Displays.Count ||
-            ids.Any(id => !plan.Displays.Any(display => display.Id == id)) ||
             plan.Displays.Select(display => display.Id).Distinct(StringComparer.Ordinal).Count() != plan.Displays.Count)
-            return (null, new("PerDisplaySelectionInvalid", "Select at least one display above the icons and leave at least one behind them. To treat all displays alike, use the placement above or behind the icons."));
+            return (null, new("PerDisplaySelectionInvalid", "Mixed placement needs at least one interactive display and one background display."));
         for (var index = 0; index < plan.Displays.Count; index++)
             if (plan.Displays.Skip(index + 1).Any(other => other.Bounds.IntersectsWith(plan.Displays[index].Bounds)))
                 return (null, new("PerDisplayDisplaysOverlap", "Overlapping or duplicated displays cannot have independent icon layers."));
@@ -27,7 +27,7 @@ internal sealed record PerDisplayLayout(ProjectionPlan Plan, Rectangle[] Foregro
         if (new Rectangle(RuntimeAnchor, plan.Bounds.Size).IntersectsWith(plan.Bounds))
             return (null, new("PerDisplayRuntimeAnchorUnavailable", "No off-display position is available for the renderer's input window."));
         Rectangle[] Areas(bool foreground) => plan.Displays.Where(display => ids.Contains(display.Id) == foreground)
-            .Select(display => display.Primary ? display.WorkingArea : display.Bounds)
+            .Select(plan.Coverage)
             .Select(area => new Rectangle(area.X - plan.Bounds.X, area.Y - plan.Bounds.Y, area.Width, area.Height)).ToArray();
         var normalized = plan.Displays.Where(display => ids.Contains(display.Id)).Select(display => display.Id).ToArray();
         return (new(plan with { ForegroundDisplays = normalized }, Areas(true), Areas(false)), null);

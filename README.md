@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/images/logo.svg" width="120" alt="DesktopProjection logo"></p>
 <h1 align="center">DesktopProjection</h1>
-<p align="center">Show a local page or HTTPS site in a window or on the Windows desktop.</p>
+<p align="center">Show Google Earth, File Explorer folders, Windows Task Manager or a web page on selected Windows displays.</p>
 <p align="center">
   <a href="#run">Run</a> ·
   <a href="#project-onto-the-desktop">Project onto the desktop</a> ·
@@ -9,15 +9,20 @@
   <a href="samples/InputLab/README.md">Input test page</a>
 </p>
 
-DesktopProjection shows one page with WebView2. Choose where it appears under
-**Show in**. It is not a topmost HUD: application windows can always cover the page.
+Choose a **Preset**, then **Preview window** or **Desktop** under **Show in**.
+Application windows can cover desktop projections. The program does not change
+Windows taskbar settings or move an existing Explorer window.
 
-| Show in | `-Placement` | Where the page appears |
+| Preset | `-Preset` | What appears |
 |---|---|---|
-| Preview window | `Preview` | A regular window with a title bar. This is the default. |
-| Desktop, above icons | `AboveIcons` | On the desktop, covering the icons. The page receives input. |
-| Desktop, behind icons | `BehindIcons` | Between the icons and the wallpaper. The page receives no input. |
-| Desktop, mixed by display | `Mixed` | One page across all displays: above the icons on the displays you choose, behind them on the others. |
+| Google Earth | `GoogleEarth` | One globe across the selected working areas. Requires internet access. |
+| File Explorer | `FileExplorer` | Choose a local folder. Each selected screen has a native Windows folder view with independent navigation. The taskbar area stays clear. Actions affect real files. |
+| Task Manager | `TaskManager` | Windows Task Manager itself, one new window per selected display. Requires an administrator launch. |
+| Web page or local file | `WebPage` | One WebView2 page from an HTTPS address or file. Preview is the default for this preset. |
+
+For **Desktop**, set each display to **Above icons · interactive**, **Behind icons ·
+background only** or **Off**. Off leaves that display alone. Only the interactive
+displays receive input for the projection. Stop before changing displays or content.
 
 <table>
   <tr>
@@ -32,7 +37,7 @@ DesktopProjection shows one page with WebView2. Choose where it appears under
   </tr>
 </table>
 
-The desktop placements attach the page to Explorer's own desktop window. Windows
+Desktop placements attach the program's windows to Explorer's desktop. Windows
 does not document this, so they ask for your approval and work only in a local session.
 
 ## Run
@@ -48,13 +53,19 @@ dotnet build .\DesktopProjection.sln --no-restore
 .\scripts\Start-Projection.ps1
 ```
 
-The last command opens the controls; nothing is shown until you press **Start**.
-The script fills in the [offline input page](samples/InputLab/README.md). If you open
-`DesktopProjection.exe` directly, enter an `https://` address or choose a file first.
+The last command opens the controls with the [offline input page](samples/InputLab/README.md)
+selected. If you open `DesktopProjection.exe` directly, choose a preset or enter an
+address. Check the stop hotkey, approve desktop attachment if applicable, then press
+**Start**. Selecting a preset alone never starts a projection.
 
-**Stop (closes page)**, the tray menu and **Ctrl+Alt+Shift+P** close the page even if it
-is busy. Start loads it again. Locking Windows hides the page, and unlocking brings
-the same page back.
+For **Task Manager**, exit the normal controls, right-click `DesktopProjection.exe`
+and choose **Run as administrator**. This selects Task Manager. Pick the displays,
+approve desktop attachment and press **Start**. The program never elevates itself.
+Only Task Manager is allowed in this mode. Reopen normally for web pages or folders.
+
+**Stop**, tray Stop and **Ctrl+Alt+Shift+P** close the projection on all its displays.
+Start opens it again. Locking Windows hides the projection. Unlocking restores the
+same views if the session and displays still match. Click again to resume typing.
 
 To get a folder that runs without the repository, use
 `dotnet publish .\src\DesktopProjection -c Release -o <folder>`.
@@ -65,37 +76,67 @@ To get a folder that runs without the repository, use
 $displays = (.\scripts\Start-Projection.ps1 -Describe | ConvertFrom-Json).displays
 $displays | Format-Table id, primary, dpi
 
-# One page across all displays, above the icons
-.\scripts\Start-Projection.ps1 -Placement AboveIcons -Layout SpanDisplays -Source 'https://earth.google.com/web/'
+# Above the icons on every display
+.\scripts\Start-Projection.ps1 -Preset GoogleEarth -Layout SpanDisplays
 
-# The same page, but behind the icons except on the second display
-.\scripts\Start-Projection.ps1 -Placement Mixed -ForegroundMonitors $displays[1].id -Source 'https://earth.google.com/web/'
+# Two selected displays: background on the first, interactive on the second
+.\scripts\Start-Projection.ps1 -Preset GoogleEarth -Monitor $displays[0].id,$displays[1].id -Placement Mixed -ForegroundMonitors $displays[1].id
+
+# Open controls for a folder view on the second display
+.\scripts\Start-Projection.ps1 -Preset FileExplorer -Source (Resolve-Path .\samples).Path -Monitor $displays[1].id
+
+# From an administrator terminal: Windows Task Manager behind the icons
+.\scripts\Start-Projection.ps1 -Preset TaskManager -Placement BehindIcons
 ```
 
 `-Describe` prints the configuration, session and displays as JSON without opening
-anything. Exit code 2 reports an invalid option. Exit code 3 means that this
+anything. `targets` gives each selected display's placement and physical bounds.
+Exit code 2 reports an invalid option or source. Exit code 3 means that this
 configuration cannot start; `failure` in the output gives the reason.
 
-On the desktop a page fills the display's working area; in Mixed placement it also
-continues under the taskbar on secondary displays. Add `-Monitor` with a display
-ID to use another display, or `-Region '24,24,900,600'` for x,y,width,height in physical
-pixels inside that area. The controls offer the same choices.
+The command-line `-Placement` values are `Preview`, `AboveIcons`, `BehindIcons`
+and `Mixed`. A list of display IDs in `-Monitor` selects a subset. Without it,
+a single view uses the primary display and a span uses all displays. `Mixed`
+requires both layers and spans the selected displays. `GoogleEarth`,
+`FileExplorer` and `TaskManager` default to `AboveIcons` and set their own size.
 
-- After unlocking, click the page once before typing. It does not take the focus by itself.
+At **Start**, the program reads each display's Windows working area, which excludes
+space reserved for taskbars. It sizes the page **before** the browser lays it out.
+For example, two aligned 2560 × 1440 displays with 48 pixels reserved at the bottom
+give one 5120 × 1392 page. An aligned row uses the common top and bottom edges;
+an aligned column uses the common left and right edges. A single page can still
+have hidden portions at internal gaps or on staggered displays. Native views use
+their own display's entire working area.
+
+The program does not poll the taskbar or change its settings. Stop before changing
+taskbar settings, then **Refresh**, review the display choices and start again.
+If Windows reserves no space for an auto-hidden taskbar, the working area can
+be the whole display. For `WebPage` only, `-Region '24,24,900,600'` specifies
+x,y,width,height in physical pixels inside one display's working area.
+
+- Google Earth may show a first-use announcement. Press **Esc** in the interactive
+  view to dismiss it. For background-only use, try the preview first.
+- In File Explorer, use Backspace or the mouse Back and Forward buttons to
+  navigate. If a folder cannot be opened after startup, the other views stay open.
+- On an interactive display, Task Manager's controls act on the real system.
+  Stop closes the projected instances and puts back the window position that Task
+  Manager had saved before, so that it does not open at the size of the display.
+  Other Task Manager preferences are left alone.
 - Keys go only to the application in the foreground, even if the page also shows a text cursor.
-- In Mixed placement a drag starts above the icons and continues across displays until
+- In a mixed web projection a drag starts above the icons and continues across displays until
   you release it. Browser menus, tooltips, pop-up lists and browser shortcuts are
   unavailable, and files cannot be dropped onto the page.
 - After a page behind the icons, Windows may keep its own wallpaper window open.
 
-Navigation outside the chosen local folder or HTTPS origin is blocked and stops the
-page. Pop-ups, permission requests and downloads are denied with a notice.
+For web pages, navigation outside the chosen local folder or HTTPS origin is blocked
+and stops the page. Pop-ups, permission requests and downloads are denied with a
+notice. File Explorer is a native file browser, not a web page or a sandbox.
 
 ## When something stops
 
 The first line of the controls gives the reason. `SurfaceClosed` means that you closed
-the preview window. `SurfaceWindowLost` means that Windows destroyed the page's window,
-for example because Explorer ended; press **Start** when the desktop is back.
+the preview window. `SurfaceWindowLost` means a projection window or its desktop
+was lost. All views in the projection close together. Press **Start** when the desktop is back.
 
 If the **controls themselves disappear**, record the next run from a PowerShell terminal:
 
@@ -121,11 +162,21 @@ node --test .\tests\InputLab.Tests.cjs
 Rebuild after editing the program or the samples: the scripts run the existing build.
 Add `-Configuration Release` to use the Release build. Node 22+ is for tests only.
 
-`-WindowChecks` uses real WebView2 pages and the real attachment code on a separate
+`-WindowChecks` uses offline WebView2 pages, native folder views and test windows in separate processes on a separate
 Windows desktop that is never shown, with a stand-in for Explorer's desktop window. It
 does not touch your desktop, needs an unlocked local session and takes about two
 minutes. It does not prove that physical input, remote sessions or Explorer itself
 behave the same; see the [open checks](ClaudeProjects/desktop-projection/BACKLOG.md).
+
+To check **real** Task Manager on the hidden desktop, use an administrator
+terminal with two displays and run `DesktopProjection.Checks.exe --task-manager-smoke Native`
+from the checks output directory. The default checks never start Task Manager.
+
+The Google Earth checks are separate because they load the live site in a fresh
+test profile. `.\scripts\Test-Projection.ps1 -Earth Single` checks working-area
+rendering. Use `-Earth Mixed` on a two-display system to also check that a wheel
+event on the interactive side reduces the camera distance. Neither uses the
+physical mouse or changes your desktop.
 
 Use a short checkout path such as `C:\Projects\DesktopProjection`. WebView2 159 kept
 local storage across a restart with 143- and 180-character profile paths, but lost it

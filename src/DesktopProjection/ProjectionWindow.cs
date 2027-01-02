@@ -2,11 +2,10 @@ using Microsoft.Web.WebView2.Core;
 
 namespace DesktopProjection;
 
-internal abstract class WebViewSurface : Form, IProjectionSurface
+internal abstract class ProjectionWindow : Form, IProjectionSurface
 {
-    private readonly ContentSource _content;
     private readonly SynchronizationContext _ui;
-    private readonly TaskCompletionSource _navigation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    protected readonly TaskCompletionSource Navigation = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Failure? _fault;
 
     public event Action<Failure>? Faulted;
@@ -14,14 +13,12 @@ internal abstract class WebViewSurface : Form, IProjectionSurface
     public event Action? CloseRequested;
     public event Action<PresentationSnapshot>? PresentationChanged;
     public PresentationSnapshot? Presentation { get; private set; }
-    public string? RuntimeVersion { get; private set; }
-    internal uint? BrowserProcessId { get; private set; }
+    public virtual string? RuntimeVersion => null;
     internal Task Initialization { get; private set; } = Task.CompletedTask;
     protected bool Releasing { get; private set; }
 
-    protected WebViewSurface(ContentSource content)
+    protected ProjectionWindow()
     {
-        _content = content;
         _ui = SynchronizationContext.Current ?? throw new InvalidOperationException("Projection windows require a UI message loop.");
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
@@ -43,13 +40,13 @@ internal abstract class WebViewSurface : Form, IProjectionSurface
     }
 
     internal void ReportWindowLost() =>
-        PostFault(new("SurfaceWindowLost", "A projection window was destroyed unexpectedly. Start again to reload the page."));
+        PostFault(new("SurfaceWindowLost", "A projection window was destroyed unexpectedly. Press Start to reopen the projection."));
 
     protected bool PostFault(Failure failure)
     {
         if (Releasing || _fault is not null) return false;
         _fault = failure;
-        _navigation.TrySetException(new SurfaceException(failure));
+        Navigation.TrySetException(new SurfaceException(failure));
         // Dispatch after native teardown, without relying on the lost window's BeginInvoke queue.
         _ui.Post(_ => { if (!Releasing) Faulted?.Invoke(failure); }, null);
         return true;
@@ -58,14 +55,14 @@ internal abstract class WebViewSurface : Form, IProjectionSurface
     protected void CheckReady()
     {
         if (_fault is not null) throw new SurfaceException(_fault);
-        if (Releasing || !Initialization.IsCompletedSuccessfully || !_navigation.Task.IsCompletedSuccessfully)
+        if (Releasing || !Initialization.IsCompletedSuccessfully || !Navigation.Task.IsCompletedSuccessfully)
             throw new SurfaceException(new("RendererNotReady", "The renderer is not ready to show."));
     }
 
     protected void BeginRelease()
     {
         Releasing = true;
-        _navigation.TrySetCanceled();
+        Navigation.TrySetCanceled();
     }
 
     protected void PublishPresentation(PresentationSnapshot value)
@@ -103,7 +100,16 @@ internal abstract class WebViewSurface : Form, IProjectionSurface
                 HostJson.WriteFailure(new("LateRendererCompletion", "An abandoned renderer initialization completed with an error.", exception.HResult));
         }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
-    protected Task LoadContentAsync(CoreWebView2 web, CancellationToken cancellationToken)
+    protected virtual void ReportFailure(Failure failure) => PostFault(failure);
+}
+
+internal sealed class WebViewContent(ContentSource content)
+{
+    public string? RuntimeVersion { get; private set; }
+    public uint? BrowserProcessId { get; private set; }
+
+    public Task LoadAsync(CoreWebView2 web, TaskCompletionSource navigation, Action<Failure> notify, Action<Failure> fail,
+        CancellationToken cancellationToken)
     {
         BrowserProcessId = web.BrowserProcessId;
         RuntimeVersion = web.Environment.BrowserVersionString;
@@ -115,46 +121,44 @@ internal abstract class WebViewSurface : Form, IProjectionSurface
         settings.IsStatusBarEnabled = false;
         settings.IsPasswordAutosaveEnabled = false;
         settings.IsGeneralAutofillEnabled = false;
-        web.ProcessFailed += (_, args) => ReportProcessFailure(args.ProcessFailedKind, NotifyContent, ReportFailure);
+        web.ProcessFailed += (_, args) => ReportProcessFailure(args.ProcessFailedKind, notify, fail);
         web.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            NotifyContent(new("PopupBlocked", "The page cannot open new windows."));
+            notify(new("PopupBlocked", "The page cannot open new windows."));
         };
         web.PermissionRequested += (_, args) =>
         {
             args.State = CoreWebView2PermissionState.Deny;
-            NotifyContent(new("PermissionDenied", "The page's permission request was denied."));
+            notify(new("PermissionDenied", "The page's permission request was denied."));
         };
         web.DownloadStarting += (_, args) =>
         {
             args.Cancel = true;
-            NotifyContent(new("DownloadBlocked", "The page cannot download files."));
+            notify(new("DownloadBlocked", "The page cannot download files."));
         };
 
         ulong? loaded = null, blocked = null;
         web.NavigationStarting += (_, args) =>
         {
-            if (_content.AllowsNavigation(args.Uri)) return;
+            if (content.AllowsNavigation(args.Uri)) return;
             blocked = args.NavigationId;
             args.Cancel = true;
-            ReportFailure(new("NavigationBlocked", "Navigation outside the selected local folder or HTTPS origin was blocked."));
+            fail(new("NavigationBlocked", "Navigation outside the selected local folder or HTTPS origin was blocked."));
         };
         web.ContentLoading += (_, args) => loaded = args.NavigationId;
         web.NavigationCompleted += (_, args) =>
         {
-            if (Releasing || args.NavigationId == blocked) return;
-            if (args.IsSuccess) _navigation.TrySetResult();
+            if (navigation.Task.IsCanceled || args.NavigationId == blocked) return;
+            if (args.IsSuccess) navigation.TrySetResult();
             // A download can interrupt navigation without replacing the current page.
-            else if (_navigation.Task.IsCompletedSuccessfully && args.NavigationId != loaded)
-                NotifyContent(new("NavigationInterrupted", "The current page stayed open.", (int)args.WebErrorStatus));
-            else ReportFailure(new("NavigationFailed", "Content navigation failed.", (int)args.WebErrorStatus));
+            else if (navigation.Task.IsCompletedSuccessfully && args.NavigationId != loaded)
+                notify(new("NavigationInterrupted", "The current page stayed open.", (int)args.WebErrorStatus));
+            else fail(new("NavigationFailed", "Content navigation failed.", (int)args.WebErrorStatus));
         };
-        web.Navigate(_content.Uri.AbsoluteUri);
-        return _navigation.Task.WaitAsync(cancellationToken);
+        web.Navigate(content.Uri.AbsoluteUri);
+        return navigation.Task.WaitAsync(cancellationToken);
     }
-
-    protected virtual void ReportFailure(Failure failure) => PostFault(failure);
 
     internal static void ReportProcessFailure(CoreWebView2ProcessFailedKind kind, Action<Failure> notice, Action<Failure> fail)
     {

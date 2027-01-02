@@ -3,6 +3,7 @@ namespace DesktopProjection;
 internal interface IProjectionSurface : IDisposable
 {
     event Action<Failure>? Faulted;
+    event Action<Failure>? ContentNotice;
     event Action? CloseRequested;
     event Action<PresentationSnapshot>? PresentationChanged;
     string? RuntimeVersion { get; }
@@ -26,6 +27,7 @@ internal sealed class ProjectionSession : IDisposable
     private SessionSnapshot _session = new(0, SessionKind.Unknown, false, false);
 
     public event Action<ProjectionStatus>? Changed;
+    public event Action<Failure>? ContentNotice;
     public ProjectionStatus Status { get; private set; }
 
     public ProjectionSession(Func<ProjectionPlan, IProjectionSurface> createSurface)
@@ -66,6 +68,11 @@ internal sealed class ProjectionSession : IDisposable
             {
                 if (ReferenceEquals(_surface, surface) && !_disposed)
                     Fail(failure);
+            };
+            surface.ContentNotice += notice =>
+            {
+                if (ReferenceEquals(_surface, surface) && !_disposed)
+                    ContentNotice?.Invoke(notice);
             };
             surface.CloseRequested += () =>
             {
@@ -223,7 +230,7 @@ internal sealed class ProjectionSession : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_lockResume is not null || Status.State is ProjectionState.Active or ProjectionState.Attaching)
-            throw new InvalidOperationException("Stop the page before changing its placement.");
+            throw new InvalidOperationException("Stop the projection before changing its placement.");
         _request = _request with { Placement = placement, Layout = layout,
             ForegroundDisplays = placement == Placement.Mixed ? _request.ForegroundDisplays : null };
         Publish(Status.State, "PlacementSelected", Status.Failure);

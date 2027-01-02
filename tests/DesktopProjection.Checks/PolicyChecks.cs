@@ -69,18 +69,45 @@ internal static class PolicyChecks
                 Check.Equal("SpanSelectionConflict", ProjectionPolicy.Evaluate(span with { DisplayId = "primary" }, Local, Displays, true).Failure!.Code, "Span monitor conflict");
                 Check.Equal("SpanSelectionConflict", ProjectionPolicy.Evaluate(span with { Region = new(0, 0, 640, 480) }, Local, Displays, true).Failure!.Code, "Span region conflict");
             }),
-            ["One span retains full coordinates and separate working areas"] = Sync(() =>
+            ["An irregular span retains gaps but excludes taskbars from the outer edges"] = Sync(() =>
             {
                 DisplayArea[] displays =
                 [
-                    new("left", true, new(-640, -240, 640, 480), new(-640, -240, 640, 440), 96),
+                    new("left", true, new(-640, -160, 640, 480), new(-640, -160, 640, 440), 96),
                     new("right", false, new(0, 0, 640, 480), new(0, 0, 640, 440), 144),
                 ];
                 var plan = ProjectionPolicy.Evaluate(Attached with { Layout = DisplayLayout.SpanDisplays }, Local, displays, true).Plan!;
-                Check.Equal(new Rectangle(-640, -240, 1280, 720), plan.Bounds, "Shared physical viewport");
+                Check.Equal(new Rectangle(-640, -160, 1280, 600), plan.Bounds, "Shared working-area viewport");
                 Check.True(plan.Displays.SequenceEqual(displays) && !ReferenceEquals(plan.Displays, displays), "Display snapshot lost or aliased");
                 Check.True(plan is { DisplayId: null, Layout: DisplayLayout.SpanDisplays, Placement: Placement.AboveIcons, ForegroundDisplays: null },
                     "A span was mislabeled as one display or mixed placement");
+            }),
+            ["The shared page fits opposing taskbar edges before layout; native views keep their own work areas"] = Sync(() =>
+            {
+                DisplayArea[] row =
+                [
+                    new("left", true, new(-2560, 0, 2560, 1440), new(-2560, 0, 2560, 1392), 96),
+                    new("right", false, new(0, 0, 2560, 1440), new(0, 60, 2560, 1380), 120),
+                ];
+                var request = MixedRequest(["right"]) with { Preset = ContentPreset.GoogleEarth };
+                var plan = ProjectionPolicy.Evaluate(request, Local, row, true).Plan!;
+                Check.Equal(new Rectangle(-2560, 60, 5120, 1332), plan.Bounds, "A toolbar would be under a taskbar");
+                var layout = PerDisplayLayout.Create(plan).Layout!;
+                Check.Equal(new Rectangle(2560, 0, 2560, 1332), layout.Foreground.Single(), "Interactive coordinates after top inset");
+                Check.Equal(new Rectangle(0, 0, 2560, 1332), layout.Background.Single(), "Background coordinates after bottom inset");
+                foreach (var preset in new[] { ContentPreset.FileExplorer, ContentPreset.TaskManager })
+                {
+                    var session = Local with { Elevated = preset == ContentPreset.TaskManager };
+                    var native = ProjectionPolicy.Evaluate(request with { Preset = preset }, session, row, true).Plan!;
+                    foreach (var display in row) Check.Equal(display.WorkingArea, native.Coverage(display), "Native view was unnecessarily cropped");
+                }
+                DisplayArea[] column =
+                [
+                    new("top", true, new(0, -900, 1600, 900), new(56, -900, 1544, 900), 96),
+                    new("bottom", false, new(0, 0, 1600, 900), new(0, 0, 1560, 900), 96),
+                ];
+                var stacked = ProjectionPolicy.Evaluate(Attached with { Layout = DisplayLayout.SpanDisplays }, Local, column, true).Plan!;
+                Check.Equal(new Rectangle(56, -900, 1504, 1800), stacked.Bounds, "Left and right insets for stacked displays");
             }),
             ["Span rejects invalid or overflowing geometry before rendering"] = Sync(() =>
             {
@@ -125,12 +152,12 @@ internal static class PolicyChecks
                 var notices = new List<Failure>();
                 foreach (var kind in new[] { CoreWebView2ProcessFailedKind.GpuProcessExited,
                     CoreWebView2ProcessFailedKind.UtilityProcessExited, CoreWebView2ProcessFailedKind.SandboxHelperProcessExited })
-                    WebViewSurface.ReportProcessFailure(kind, notices.Add, session.Fail);
+                    WebViewContent.ReportProcessFailure(kind, notices.Add, session.Fail);
                 Check.True(notices.Count == 3 && !surface.Disposed && session.Status.State == ProjectionState.Active,
                     "A helper exit stopped the page or failed to notify the operator");
-                WebViewSurface.ReportProcessFailure(CoreWebView2ProcessFailedKind.RenderProcessExited, notices.Add, session.Fail);
+                WebViewContent.ReportProcessFailure(CoreWebView2ProcessFailedKind.RenderProcessExited, notices.Add, session.Fail);
                 Check.True(surface.Disposed && session.Status.Failure?.Code == "RendererProcessFailed", "Renderer exit was ignored");
-                WebViewSurface.ReportProcessFailure((CoreWebView2ProcessFailedKind)(-1), notices.Add, session.Fail);
+                WebViewContent.ReportProcessFailure((CoreWebView2ProcessFailedKind)(-1), notices.Add, session.Fail);
                 Check.Equal(-1, session.Status.Failure?.NativeCode, "An unknown failure was treated as recoverable");
             },
             ["Local content stays in its selected directory"] = Sync(() =>
@@ -165,6 +192,47 @@ internal static class PolicyChecks
                 Check.True(!source.AllowsNavigation("https://accounts.google.com/"), "Earth entry allowed another origin");
                 Check.True(options.Describe && options.Placement == Placement.Preview, "Choosing a page also chose the desktop");
             }),
+            ["Presets fill the working area without exposing custom sizes"] = Sync(() =>
+            {
+                var earth = HostOptions.Parse(["--preset", "GoogleEarth", "--monitor", "left"]);
+                Check.Equal("https://earth.google.com/web/", ContentSource.Create(earth.Source, earth.Preset).Uri.AbsoluteUri, "Earth address");
+                Check.Equal(ThreeDisplays[1].WorkingArea, ProjectionPolicy.Evaluate(earth.Request(true), Local, ThreeDisplays, true).Plan!.Bounds,
+                    "Earth does not fill the selected display at a negative origin");
+                var folder = Path.GetDirectoryName(InputLab.Source.Uri.LocalPath)!;
+                var files = HostOptions.Parse(["--preset", "FileExplorer", "--source", folder, "--monitor", "left"]);
+                Check.Equal("Folder", ContentSource.Create(files.Source, files.Preset).Kind, "File Explorer content");
+                Check.Equal(ThreeDisplays[1].WorkingArea, ProjectionPolicy.Evaluate(files.Request(true), Local, ThreeDisplays, true).Plan!.Bounds,
+                    "File Explorer covers the taskbar");
+                Check.ConfigurationFailure(() => ContentSource.Create(InputLab.Source.Uri.LocalPath, files.Preset), "FolderRequired");
+                Check.ConfigurationFailure(() => ContentSource.Create("https://example.invalid/", files.Preset), "FolderRequired");
+                foreach (var preset in new[] { "GoogleEarth", "TaskManager" })
+                {
+                    Check.ConfigurationFailure(() => HostOptions.Parse(["--preset", preset, "--source", folder]), "PresetSourceConflict");
+                    Check.ConfigurationFailure(() => HostOptions.Parse(["--preset", preset, "--region", "0,0,800,600"]), "PresetRegionConflict");
+                }
+            }),
+            ["Omitted displays stay out of both layers and cannot replace a missing target on unlock"] = async () =>
+            {
+                var request = ProjectionRequest.Desktop([("left", DisplayMode.Background), ("primary", DisplayMode.Off),
+                    ("right", DisplayMode.Interactive)]) with { Preset = ContentPreset.GoogleEarth, AttachmentApproved = true };
+                var options = HostOptions.Parse(["--preset", "GoogleEarth", "--placement", "Mixed", "--monitor", "left,right",
+                    "--foreground-monitors", "right"]);
+                foreach (var selection in new[] { request, options.Request(true) })
+                {
+                    var plan = ProjectionPolicy.Evaluate(selection, Local, ThreeDisplays, true).Plan!;
+                    Check.True(plan.Displays.Select(d => d.Id).SequenceEqual(["left", "right"]), "Incorrect selected displays");
+                    var layers = PerDisplayLayout.Create(plan).Layout!;
+                    Check.True(layers.Background.SequenceEqual([new Rectangle(0, 0, 640, 440)]) &&
+                        layers.Foreground.SequenceEqual([new Rectangle(640, 0, 640, 440)]), "Layer bounds include a taskbar or an off display");
+                }
+                Check.True(ProjectionPolicy.Evaluate(ProjectionRequest.Desktop([("left", DisplayMode.Off)]), Local, ThreeDisplays, true).Plan is null,
+                    "An empty selection projected onto another display");
+                using var session = new ProjectionSession(_ => new FakeSurface());
+                await session.StartAsync(request, Local, ThreeDisplays, true);
+                session.ChangeEnvironment("SessionLocked", Local with { Unlocked = false }, ThreeDisplays, true);
+                session.ChangeEnvironment("SessionUnlocked", Local, ThreeDisplays[..2], true);
+                Check.Equal("DisplayUnavailable", session.Status.Failure?.Code, "A disconnected target was silently replaced");
+            },
             ["Policy translates negative display origins correctly"] = Sync(() =>
             {
                 var result = ProjectionPolicy.Evaluate(Request with { Region = new(10, 20, 320, 240) }, Local, Displays, true);
@@ -242,28 +310,18 @@ internal static class PolicyChecks
                     Check.Equal("PerDisplaySelectionInvalid", ProjectionPolicy.Evaluate(request with { ForegroundDisplays = selection },
                         Local, ThreeDisplays, true).Failure!.Code, "An invalid display selection was accepted");
             }),
-            ["PerDisplay keeps the primary taskbar, fills secondaries and keeps the input window off-display"] = Sync(() =>
+            ["Mixed placement excludes every taskbar and keeps the input window off-display"] = Sync(() =>
             {
                 var plan = ProjectionPolicy.Evaluate(MixedRequest(["right", "primary"]), Local, ThreeDisplays, true).Plan!;
                 Check.True(plan.ForegroundDisplays!.SequenceEqual(["primary", "right"]), "Selection was not normalized to display order");
-                Check.Equal(new Rectangle(-640, -240, 1280, 960), plan.Bounds, "Shared viewport with negative display origin");
+                Check.Equal(new Rectangle(-640, -240, 1280, 920), plan.Bounds, "Shared viewport with negative display origin");
                 var layout = PerDisplayLayout.Create(plan).Layout!;
-                Check.True(layout.Foreground.SequenceEqual([new Rectangle(640, 480, 640, 440), new Rectangle(640, 0, 640, 480)]) &&
-                    layout.Background.SequenceEqual([new Rectangle(0, 0, 640, 480)]), "Full secondary versus primary working-area coverage");
-                foreach (var point in new[] { new Point(640, 480), new Point(1279, 919), new Point(640, 0), new Point(1279, 479) })
+                Check.True(layout.Foreground.SequenceEqual([new Rectangle(640, 480, 640, 440), new Rectangle(640, 0, 640, 440)]) &&
+                    layout.Background.SequenceEqual([new Rectangle(0, 0, 640, 440)]), "Selected working-area coverage");
+                foreach (var point in new[] { new Point(640, 480), new Point(1279, 919), new Point(640, 0), new Point(1279, 439) })
                     Check.True(layout.ContainsForeground(point), "A foreground point was rejected");
-                foreach (var point in new[] { new Point(10, 10), new Point(10, 450), new Point(100, 500), new Point(650, 930) })
-                    Check.True(!layout.ContainsForeground(point), "Background, gap or primary taskbar accepted content input");
-                var inset = plan with
-                {
-                    Displays = plan.Displays.Select(display => display.Primary ? display : display with
-                    {
-                        WorkingArea = new(display.Bounds.X + 20, display.Bounds.Y + 30, display.Bounds.Width - 20, display.Bounds.Height - 30),
-                    }).ToArray(),
-                };
-                var insetLayout = PerDisplayLayout.Create(inset).Layout!;
-                Check.True(insetLayout.Foreground.SequenceEqual(layout.Foreground) && insetLayout.Background.SequenceEqual(layout.Background),
-                    "Secondary coverage followed taskbar placement");
+                foreach (var point in new[] { new Point(10, 10), new Point(10, 450), new Point(100, 500), new Point(650, 930), new Point(1279, 440) })
+                    Check.True(!layout.ContainsForeground(point), "Background, gap or taskbar accepted content input");
                 Check.Equal("PerDisplayDisplaysOverlap", PerDisplayLayout.Create(plan with
                     { Displays = [.. plan.Displays, plan.Displays[1] with { Id = "mirror" }] }).Failure!.Code, "Duplicated display accepted");
                 DisplayArea[] wide =
@@ -383,6 +441,20 @@ internal static class PolicyChecks
                 await session.StartAsync(Request with { Placement = (Placement)99 }, Local, Displays, true);
                 Check.Equal(ProjectionState.Degraded, session.Status.State, "Rejected state");
             },
+            ["Only Task Manager requires and permits administrator rights"] = Sync(() =>
+            {
+                foreach (var request in new[] { Request, Attached })
+                {
+                    var admin = Local with { Elevated = true };
+                    var manager = request with { Preset = ContentPreset.TaskManager };
+                    Check.Equal("AdministratorRequired", ProjectionPolicy.Evaluate(manager, Local, Displays, true).Failure?.Code,
+                        "Task Manager without administrator rights");
+                    Check.True(ProjectionPolicy.Evaluate(manager, admin, Displays, true).Plan is not null, "Elevated Task Manager rejected");
+                    foreach (var preset in new[] { ContentPreset.WebPage, ContentPreset.GoogleEarth, ContentPreset.FileExplorer })
+                        Check.Equal("StandardUserRequired", ProjectionPolicy.Evaluate(request with { Preset = preset }, admin, Displays, true).Failure?.Code,
+                            "Allowed elevated " + preset);
+                }
+            }),
             ["Native input injection stays absent and parenting is isolated"] = Sync(() =>
             {
                 var methods = typeof(NativeMethods).Assembly.GetTypes()
@@ -435,9 +507,12 @@ internal static class PolicyChecks
             {
                 var first = new FakeSurface();
                 first.OnHide = first.RaiseFault;
+                first.OnHide += first.RaiseNotice;
                 var second = new FakeSurface();
                 var queue = new Queue<FakeSurface>([first, second]);
                 using var session = new ProjectionSession(_ => queue.Dequeue());
+                var notices = 0;
+                session.ContentNotice += _ => notices++;
                 await session.StartAsync(Request, Local, Displays, true);
                 var states = new List<ProjectionState>();
                 session.Changed += status => states.Add(status.State);
@@ -445,6 +520,8 @@ internal static class PolicyChecks
                 Check.True(states.SequenceEqual([ProjectionState.Probing, ProjectionState.Attaching, ProjectionState.Active]),
                     "Retired surface callbacks changed the replacement state");
                 Check.True(first.Disposed && second.Shown == 1, "Replacement ownership");
+                second.RaiseNotice();
+                Check.Equal(1, notices, "Only the current view may report a content notice");
             },
             ["A pause during window creation disposes the abandoned surface"] = async () =>
             {
@@ -741,6 +818,7 @@ internal static class PolicyChecks
     private sealed class FakeSurface : IProjectionSurface
     {
         public event Action<Failure>? Faulted;
+        public event Action<Failure>? ContentNotice;
         public event Action? CloseRequested;
         public event Action<PresentationSnapshot>? PresentationChanged;
         public PresentationSnapshot? Presentation { get; private set; }
@@ -772,6 +850,7 @@ internal static class PolicyChecks
         public void PauseSurface() => HideSurface();
         public void Dispose() => Disposed = true;
         public void RaiseFault() => Faulted?.Invoke(new("ExpectedAsyncFailure", "Expected"));
+        public void RaiseNotice() => ContentNotice?.Invoke(new("ContentNotice", "Expected"));
         public void RaiseClose() => CloseRequested?.Invoke();
         public void RaisePresentation(PresentationSnapshot value)
         {

@@ -8,12 +8,12 @@ internal sealed record DesktopWallpaperLayer(IntPtr Parent, IntPtr Icons, IntPtr
     {
         var parent = DesktopParentAttachment.Probe();
         var thread = NativeMethods.GetWindowThreadProcessId(parent, out var process);
-        var icons = FindWindowExW(parent, IntPtr.Zero, "SHELLDLL_DefView", null);
+        var icons = NativeMethods.FindWindowExW(parent, IntPtr.Zero, "SHELLDLL_DefView", null);
         if (thread == 0 || process == 0 || (ReadStyle(parent) & 0x00200000) == 0 ||
             icons == IntPtr.Zero || (ReadStyle(icons) & NativeMethods.WsExLayered) == 0 ||
             NativeMethods.GetWindowThreadProcessId(icons, out var iconProcess) == 0 || iconProcess != process)
             throw new SurfaceException(new("WallpaperLayoutUnsupported", "Showing a page behind the icons requires the Windows 11 desktop layout with a layered icon view."));
-        return new(parent, icons, FindWindowExW(parent, IntPtr.Zero, "WorkerW", null), process, thread);
+        return new(parent, icons, NativeMethods.FindWindowExW(parent, IntPtr.Zero, "WorkerW", null), process, thread);
     }
 
     public static DesktopWallpaperLayer Prepare()
@@ -50,9 +50,9 @@ internal sealed record DesktopWallpaperLayer(IntPtr Parent, IntPtr Icons, IntPtr
     {
         if (NativeMethods.GetShellWindow() != Parent ||
             NativeMethods.GetWindowThreadProcessId(Parent, out var process) != Thread || process != Process ||
-            FindWindowExW(Parent, IntPtr.Zero, "SHELLDLL_DefView", null) != Icons ||
+            NativeMethods.FindWindowExW(Parent, IntPtr.Zero, "SHELLDLL_DefView", null) != Icons ||
             NativeMethods.GetWindowThreadProcessId(Icons, out var iconProcess) == 0 || iconProcess != Process ||
-            Wallpaper == IntPtr.Zero || FindWindowExW(Parent, IntPtr.Zero, "WorkerW", null) != Wallpaper ||
+            Wallpaper == IntPtr.Zero || NativeMethods.FindWindowExW(Parent, IntPtr.Zero, "WorkerW", null) != Wallpaper ||
             NativeMethods.GetWindowThreadProcessId(Wallpaper, out var wallpaperProcess) == 0 || wallpaperProcess != Process)
             throw new SurfaceException(new("WallpaperIdentityChanged", "The prepared desktop/icon/wallpaper identities changed or are unavailable."));
         if ((ReadStyle(Icons) & NativeMethods.WsExLayered) == 0 || !ReadBounds(Wallpaper).Contains(ReadBounds(Parent)))
@@ -92,7 +92,4 @@ internal sealed record DesktopWallpaperLayer(IntPtr Parent, IntPtr Icons, IntPtr
             throw new SurfaceException(new("WallpaperQueryFailed", "Native wallpaper geometry could not be read.", Marshal.GetLastWin32Error()));
         return bounds.ToRectangle();
     }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string? title);
 }

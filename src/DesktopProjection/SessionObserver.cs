@@ -22,7 +22,7 @@ internal static class SessionProbe
                 new("SessionStateUnknown", "WTS did not provide a recognized state for the current session."));
 
         var kind = protocol.Value switch { 0 => SessionKind.Local, 2 => SessionKind.Remote, _ => SessionKind.Unknown };
-        return new(sessionId, kind, info.Value.ConnectionState == 0, info.Value.SessionFlags == 1);
+        return new(sessionId, kind, info.Value.ConnectionState == 0, info.Value.SessionFlags == 1, Elevated: Environment.IsPrivilegedProcess);
     }
 
     private static (T Value, Failure? Failure) Query<T>(int infoClass, int minimumBytes, Func<IntPtr, T> read) where T : struct

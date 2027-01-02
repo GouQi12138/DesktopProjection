@@ -9,17 +9,19 @@ internal static class Program
     private const int StandardOutput = -11, StandardError = -12;
     private const string Help = $"""
         {ProjectionNames.App}
-        Opens the controls. A page starts only after you press Start.
-        --source <https URL or local file>    The page to show. It can also be chosen in the controls.
-        --placement Preview|AboveIcons|BehindIcons|Mixed    Default: Preview.
+        Opens the controls. Projection starts only after you press Start.
+        --preset WebPage|GoogleEarth|FileExplorer|TaskManager    Default: WebPage. An administrator launch without arguments selects TaskManager.
+        --source <https URL or local file>    For FileExplorer, use a local folder. Omit for GoogleEarth and TaskManager.
+            TaskManager hosts Windows Task Manager and requires a manual administrator launch. Other presets require normal privileges.
+        --placement Preview|AboveIcons|BehindIcons|Mixed    Default: Preview for WebPage, AboveIcons for the other presets.
             Preview      A regular window.
             AboveIcons   Attached to Explorer's desktop above the icons. The page receives input.
             BehindIcons  Attached behind the icons, without input. Explorer may keep its wallpaper window after exit.
-            Mixed        One page across all displays: above the icons on --foreground-monitors, behind them elsewhere.
+            Mixed        Above the icons on --foreground-monitors, behind them on other selected displays.
         --layout SelectedDisplay|SpanDisplays    AboveIcons and BehindIcons only. Default: SelectedDisplay.
         --foreground-monitors <id,id>    Mixed only. Display device names that show the page above the icons.
-        --monitor <id>    Display device name. Default: the primary display.
-        --region <x,y,width,height>    Physical pixels inside the display's working area. Default: the whole area, or a smaller preview.
+        --monitor <id[,id...]>    Target displays. Default: primary for a single view, all for a span.
+        --region <x,y,width,height>    WebPage only. Physical pixels inside one display's working area.
         --hotkey Ctrl+Alt+[Shift+]A..Z    Stops the page. Default: Ctrl+Alt+Shift+P.
         --describe    Print the configuration, session and displays as JSON without opening anything. Exit code 3: cannot start.
         --help
@@ -30,7 +32,7 @@ internal static class Program
     {
         try
         {
-            var options = HostOptions.Parse(args);
+            var options = HostOptions.Parse(args.Length == 0 && Environment.IsPrivilegedProcess ? ["--preset", nameof(ContentPreset.TaskManager)] : args);
             if (options.Help || options.Describe) UseCallerConsole(StandardOutput);
             if (options.Help)
             {
@@ -82,11 +84,16 @@ internal static class Program
 
     private static int Describe(HostOptions options)
     {
-        var content = options.Source is null ? null : ContentSource.Create(options.Source);
         var session = SessionProbe.Read();
+        var contentKind = options.Preset switch
+        {
+            ContentPreset.TaskManager => nameof(ContentPreset.TaskManager),
+            _ when session.Elevated => null,
+            ContentPreset.WebPage when options.Source is null => null,
+            _ => ContentSource.Create(options.Source, options.Preset).Kind,
+        };
         var displays = ControlPanel.ReadDisplays();
-        var (plan, failure) = ProjectionPolicy.Evaluate(new(options.Placement, options.Layout, options.DisplayId, options.Region,
-            AttachmentApproved: true, options.ForegroundDisplays), session, displays, safetyReady: true);
+        var (plan, failure) = ProjectionPolicy.Evaluate(options.Request(approved: true), session, displays, safetyReady: true);
         IntPtr? desktop = null;
         DesktopWallpaperLayer? wallpaper = null;
         if (plan is not null && plan.Placement != Placement.Preview)
@@ -99,7 +106,11 @@ internal static class Program
             catch (SurfaceException exception) { failure = exception.Failure; }
         }
         string? runtime = null;
-        try { runtime = CoreWebView2Environment.GetAvailableBrowserVersionString(); }
+        try
+        {
+            if (failure is null && options.Preset is ContentPreset.WebPage or ContentPreset.GoogleEarth)
+                runtime = CoreWebView2Environment.GetAvailableBrowserVersionString();
+        }
         catch (WebView2RuntimeNotFoundException exception)
         {
             failure ??= new("WebViewRuntimeMissing", "The WebView2 Runtime is unavailable.", exception.HResult);
@@ -111,16 +122,21 @@ internal static class Program
         Console.WriteLine(HostJson.Serialize(new
         {
             schemaVersion = 2,
+            preset = options.Preset,
             placement = options.Placement,
             layout = options.Layout,
             failure,
             session,
             displays,
             plan,
+            targets = plan?.Displays.Select(display => new
+            {
+                display.Id, placement = plan.PlacementFor(display), bounds = plan.Coverage(display),
+            }),
             desktopWindow = desktop?.ToInt64(),
             iconWindow = wallpaper?.Icons.ToInt64(),
             wallpaperWindow = wallpaper?.Wallpaper.ToInt64(),
-            contentKind = content?.Kind,
+            contentKind,
             hotkey = options.Hotkey.Label,
             osVersion = Environment.OSVersion.Version.ToString(),
             webViewRuntime = runtime,
